@@ -33,8 +33,15 @@ import { BreakpointType } from '../../common/utils/BreakpointSystem';
 import { LrcView } from '../../lyric/LrcView';
 import { LrcEntry, Word } from '../../lyric/LrcEntry';
 import { LyricScrollEffect, LyricTopPosition } from '../../lyric/LyricConst';
-import { parseLrcLyric, serializeLrcEntries } from '../../lyric/LrcUtils';
 import {
+  editTimeToMs,
+  formatLrcMinutes,
+  formatLrcSeconds,
+  sanitizeEditMinuteInput,
+  sanitizeEditSecondInput
+} from '../../lyric/LrcUtils';
+import {
+  AsrTranscribeOutcome,
   cancelAsrTranscribe,
   hasLocalAudioSource,
   startThirdPartyTranscribe
@@ -49,28 +56,16 @@ import { postAppToast } from '../../common/ToastChannel';
 import { MaterialCompat } from '../../utils/MaterialCompat';
 import { ControlAreaComponent } from './ControlAreaComponent';
 import {
-  STORE_CURRENT_TRACK,
-  STORE_IS_PLAYING,
-  STORE_PROGRESS,
-  STORE_FOLD_EXPANDED,
-  STORE_PLAYER_OPEN,
-  STORE_PLAYER_CLOSE_REQUEST,
-  STORE_PLAYER_CONTENT_EXIT,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE,
   STORE_LYRIC_CENTERED,
   STORE_DRAG_LYRIC_SEEK,
-  STORE_FONT_SCALE,
-  STORE_TRANSCRIBE_DONE_SEQ,
-  STORE_TRANSCRIBE_PHASE,
-  STORE_TRANSCRIBE_PROGRESS,
-  STORE_TRANSCRIBE_RUNNING,
-  STORE_TRANSCRIBE_TRACK_ID,
-  STORE_VIDEO_CHAPTERS,
-  STORE_CURRENT_CHAPTER_INDEX,
-  STORE_CHAPTERS_TRACK_ID,
-  STORE_WINDOW_HEIGHT_VP
+  STORE_PLAYER_CLOSE_REQUEST
 } from '../../common/Constants';
+import { LayoutState } from '../../common/state/LayoutState';
+import { ThemeState } from '../../common/state/ThemeState';
+import { PlayerState } from '../../common/state/PlayerState';
+import { PlayerOverlayState } from '../../common/state/PlayerOverlayState';
+import { UiSettingsState } from '../../common/state/UiSettingsState';
+import { TranscribeState } from '../../common/state/TranscribeState';
 import { dialogBodyMaxHeightVp } from '../../common/utils/DeviceForm';
 import {
   ENTRANCE_DURATION_MS,
@@ -86,35 +81,74 @@ const BILI_PARTIAL_REFRESH_MAX_ROUNDS: number = 3;
 /** 字幕可用性探测：面板打开后防抖延迟（ms）——开面板看一眼就关的快速窥探零请求 */
 const BILI_PROBE_DEBOUNCE_MS: number = 800;
 
+/** 编辑歌词单行模型（逐行结构化编辑：分 / 秒 / 文本，互不干扰） */
+@ObservedV2
+class LyricEditRow {
+  @Trace minuteText: string = '00';
+  @Trace secondText: string = '00.00';
+  @Trace text: string = '';
+  readonly key: number;
+  readonly subLines: string[];
+
+  constructor(key: number, timeMs: number, text: string, subLines: string[]) {
+    this.key = key;
+    this.minuteText = formatLrcMinutes(timeMs);
+    this.secondText = formatLrcSeconds(timeMs);
+    this.text = text;
+    this.subLines = subLines;
+  }
+}
+
+/** 保存整理后的编辑行（按时间排序后待落库） */
+interface LyricEditLine {
+  timeMs: number;
+  text: string;
+  subLines: string[];
+}
+
 /**
  * LrcView 的进度订阅宿主：STORE_PROGRESS 每 500ms 更新一次，
  * 若订阅挂在 LyricsComponent 顶层，整个歌词页 build 会以 2Hz 重执行
  * （SM 头行 / 栅格分支 / bindSheet 宿主全被拖累）。
  * 与 PlayerProgressArea 同一隔离模式：把 2Hz 状态关进只渲染 LrcView 的最小子树。
  */
-@Component
+@ComponentV2
 struct LrcViewHost {
-  /** 播放进度（秒）：只读镜像，无需双向绑定 */
-  @StorageProp(STORE_PROGRESS) time: number = 0;
-  @StorageProp(STORE_IS_PLAYING) isPlay: boolean = false;
-  @Prop lyricOffsetMs: number = 0;
-  /** ⚠️ @Link 引用透传（免 @Prop 深拷贝）：本组件只读，绝不 mutate */
-  @Link mLrcEntryList: Array<LrcEntry>;
-  @Prop lyricScrollEffect: LyricScrollEffect = LyricScrollEffect.Line;
-  @Prop lyricCentered: boolean = false;
+  /** 播放状态域类（V2 订阅，StoreSync 镜像 AppStorage）：进度 / 播放态 */
+  playerState: PlayerState = PlayerState.instance();
+  /** 播放设置域类（V2 订阅）：拖动歌词跳进度 */
+  settings: UiSettingsState = UiSettingsState.instance();
+
+  /** 播放进度（秒）：域类 @Trace 直读，只读镜像 */
+  @Computed get time(): number {
+    return this.playerState.progress;
+  }
+
+  @Computed get isPlay(): boolean {
+    return this.playerState.isPlaying;
+  }
+
+  @Param lyricOffsetMs: number = 0;
+  /** 引用透传（@Param 传引用，免深拷贝）：本组件只读，绝不 mutate */
+  @Param mLrcEntryList: Array<LrcEntry> = [];
+  @Param lyricScrollEffect: LyricScrollEffect = LyricScrollEffect.Line;
+  @Param lyricCentered: boolean = false;
   /** 歌词页可见性门控（SM/阔折叠由外层 Swiper 下标派生；分栏布局恒 true） */
-  @Prop pageActive: boolean = true;
+  @Param pageActive: boolean = true;
   /** 常规行字号（vp）：封面舞台按窗口高度分档透传；默认 20 = LrcView 缺省档 */
-  @Prop normalTextSize: number = 20;
+  @Param normalTextSize: number = 20;
   /** 当前行字号（vp）：封面舞台分档透传；默认 24 = LrcView 缺省档 */
-  @Prop currentTextSize: number = 24;
-  /** 拖动歌词跳进度开关镜像（AppSettings.dragLyricSeek；EntryAbility 首发 / 设置切换重发） */
-  @StorageProp(STORE_DRAG_LYRIC_SEEK) dragSeekEnabled: boolean = false;
+  @Param currentTextSize: number = 24;
+  /** 拖动歌词跳进度开关（AppSettings.dragLyricSeek；EntryAbility 首发 / 设置切换重发） */
+  @Computed get dragSeekEnabled(): boolean {
+    return this.settings.dragLyricSeekOn;
+  }
+
   /** 拖动跳转回调（毫秒，歌词时间轴）：透传宿主，宿主补偿整体偏移后 seek */
-  onDragSeek: (lineStartMs: number) => void = (): void => {
+  @Param onDragSeek: (lineStartMs: number) => void = (): void => {
   };
   /** 长按歌词区回调（打开「歌词设置」面板） */
-  onLongPress: () => void = (): void => {
+  @Param onLongPress: () => void = (): void => {
   };
 
   build() {
@@ -139,108 +173,157 @@ struct LrcViewHost {
   }
 }
 
-@Component
+@ComponentV2
 export struct LyricsComponent {
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  /** 布局域类（V2 订阅，StoreSync 镜像 AppStorage）：断点 / 折叠态 / 字体档 / 窗口高 */
+  layout: LayoutState = LayoutState.instance();
+  /** 主题域类（V2 订阅）：主题色 / 表面色 */
+  theme: ThemeState = ThemeState.instance();
+  /** 播放状态域类（V2 订阅）：当前曲 / 章节三键 */
+  playerState: PlayerState = PlayerState.instance();
+  /** 播放页 overlay 域类（V2 订阅）：展开态 / 收起柔退信号 */
+  overlayState: PlayerOverlayState = PlayerOverlayState.instance();
+  /** 播放设置域类（V2 订阅）：歌词居中 / 拖动歌词跳进度 */
+  settings: UiSettingsState = UiSettingsState.instance();
+  /** 转写域类（V2 订阅）：横幅五键 + 完成信号 */
+  transcribe: TranscribeState = TranscribeState.instance();
+
+  /** 当前断点（域类 @Trace 直读）：尺寸断点取值 */
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+
   /** 主题色运行时值：无歌词占位的图标与底色跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  /** 播放进度订阅已隔离到 LrcViewHost：本组件不得直接订阅 STORE_PROGRESS /
-   * STORE_IS_PLAYING，否则整个歌词页会以 2Hz 重渲染 */
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+
+  @Computed get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+
   /** 折叠屏展开态：全局 FormFactorHolder 唯一写入，本组件只读 */
-  @StorageProp(STORE_FOLD_EXPANDED) isFoldFull: boolean = false;
+  @Computed get isFoldFull(): boolean {
+    return this.layout.foldExpanded;
+  }
+
   /** 歌词居中显示（AppSettings.lyricCentered 的运行时镜像，长按面板可切，默认关 = 左对齐） */
-  @StorageProp(STORE_LYRIC_CENTERED) lyricCentered: boolean = false;
+  @Computed get lyricCentered(): boolean {
+    return this.settings.lyricCenteredShown;
+  }
+
   /** 拖动歌词跳进度（AppSettings.dragLyricSeek 的运行时镜像；长按面板 / 设置 → 播放两处可切，默认关） */
-  @StorageProp(STORE_DRAG_LYRIC_SEEK) dragLyricSeekOn: boolean = false;
+  @Computed get dragLyricSeekOn(): boolean {
+    return this.settings.dragLyricSeekOn;
+  }
+
   /**
    * 字体大小档位（AppSettings.fontScale 的运行时镜像，四档 0.85/1.0/1.15/1.3）：
    * LrcView 用 Canvas 自绘、字号 vp 单位，不随 setFontSizeScale 的全局 fp
    * 通道缩放 —— 这里按镜像手动乘系数，与全局文字档位同步。
    */
-  @StorageProp(STORE_FONT_SCALE) fontScale: number = 1.0;
-  @StorageLink(STORE_CURRENT_TRACK) @Watch('onTrackChanged') currentTrack: Track | null = null;
+  @Computed get fontScale(): number {
+    return this.layout.fontScale;
+  }
+
+  /** 当前曲（域类 @Trace 直读）：切歌 → @SyncMonitor 重载歌词 */
+  @Computed get currentTrack(): Track | null {
+    return this.playerState.currentTrack;
+  }
+
   /**
    * 当前章节表（MusicPlayer / ChapterStore 发布，只读订阅）。
    * 用途：切章时解析当前章节标题，按章取词；不参与进度渲染。
    */
-  @StorageProp(STORE_VIDEO_CHAPTERS) chapters: VideoChapter[] = [];
+  @Computed get chapters(): VideoChapter[] {
+    return this.playerState.videoChapters;
+  }
+
   /**
    * 当前播放章节下标（MusicPlayer 章态镜像，-1 = 无章节 / 不在章内）。
    * 变化 = 切章事件源：按新章重载歌词并重读该章偏移。
    */
-  @StorageProp(STORE_CURRENT_CHAPTER_INDEX) @Watch('onActiveChapterChanged') currentChapterIndex: number = -1;
+  @Computed get currentChapterIndex(): number {
+    return this.playerState.currentChapterIndex;
+  }
+
   /**
    * 章态归属曲目 id：只有与当前曲一致时，章节表 + 下标才可信
    * （换歌瞬间旧章表不得污染新曲的按章取词）。
    */
-  @StorageProp(STORE_CHAPTERS_TRACK_ID) chaptersTrackId: string = '';
+  @Computed get chaptersTrackId(): string {
+    return this.playerState.chaptersTrackId;
+  }
+
   /**
    * 窗口高（vp，Index 常驻回写）：候选 / 字幕选择列表的高度上限在矮窗口
    * （Pura X 折叠外屏 326×326 等）按窗口高 90% 收口防截断，
    * 见 dialogBodyMaxHeightVp。
    */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
+  @Computed get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
+
   /** 是否随歌词渲染底部控制区（SM 歌词页 true；LG/折叠分栏布局 false，控制区在封面侧） */
-  isShowControl: boolean = true;
+  @Param isShowControl: boolean = true;
   /** 常规行字号（vp，默认 20 = LrcView 缺省档） */
-  normalTextSize: number = 20;
+  @Param normalTextSize: number = 20;
   /** 当前行字号（vp，同上；默认 24 = LrcView 缺省档） */
-  currentTextSize: number = 24;
+  @Param currentTextSize: number = 24;
   /** 歌词页可见性门控：SM/阔折叠由外层 Swiper 下标派生（===1），分栏布局恒 true */
-  @Prop pageActive: boolean = true;
+  @Param pageActive: boolean = true;
   /**
    * 歌词滚动效果：源给出逐字时间轴（`result.dynamic`）时启用逐字渐变，
-   * 否则退回整行高亮。必须是 @State —— 切歌时效果会变，普通成员改了不触发重渲染，
-   * LrcView 的 @Prop 就永远收不到新值。
+   * 否则退回整行高亮。必须是 @Local —— 切歌时效果会变，普通成员改了不触发重渲染，
+   * LrcView 的 @Param 就永远收不到新值。
    */
-  @State lyricScrollEffect: LyricScrollEffect = LyricScrollEffect.Line;
-  @State mLrcEntryList: Array<LrcEntry> = [];
+  @Local lyricScrollEffect: LyricScrollEffect = LyricScrollEffect.Line;
+  @Local mLrcEntryList: Array<LrcEntry> = [];
   /** 封面加载失败标记：切歌复位；失败时回落到同尺寸浅粉占位块 */
-  @State coverFailed: boolean = false;
+  @Local coverFailed: boolean = false;
   /**
    * 当前曲目的歌词偏移（ms，正数 = 歌词延后）。由 LyricsApi 按曲目落盘，
    * 切歌时重新读取。传给 LrcView 时从播放位置上减掉。
    */
-  @State lyricOffsetMs: number = 0;
+  @Local lyricOffsetMs: number = 0;
   /** 歌词设置面板（长按歌词区打开）；打开即探测 B 站字幕可用性（预热 AI 惰性生成） */
-  @State @Watch('onSheetOpenChanged') showLyricSheet: boolean = false;
+  @Local showLyricSheet: boolean = false;
   /** 面板里的源信息：`网易云 · 62 行 · 含翻译` */
-  @State lyricInfo: string = '';
+  @Local lyricInfo: string = '';
   /** 手动搜索区（长按弹窗内）：是否展开输入框 + 候选列表 */
-  @State lyricSearchExpanded: boolean = false;
+  @Local lyricSearchExpanded: boolean = false;
   /** 搜索关键词（展开时预填清洗后的歌名，可改成「歌名 歌手」） */
-  @State lyricSearchKeyword: string = '';
+  @Local lyricSearchKeyword: string = '';
   /** 三源并行搜索进行中（驱动「搜索中…」与按钮防重复点击） */
-  @State lyricSearching: boolean = false;
+  @Local lyricSearching: boolean = false;
   /** 搜索到的候选（上限 20 条；manual 搜索结果的落地走 pickLyricCandidate） */
-  @State lyricCandidates: LyricCandidate[] = [];
+  @Local lyricCandidates: LyricCandidate[] = [];
   /** 搜索区状态文案：未找到 / 获取失败等提示（空串 = 无提示） */
-  @State lyricSearchMsg: string = '';
+  @Local lyricSearchMsg: string = '';
   /** 正在取词的候选 id（`source:remoteId`）：行内转 LoadingProgress，防重复点选 */
-  @State lyricPickingId: string = '';
+  @Local lyricPickingId: string = '';
   /** B 站字幕取列表/取数进行中（CC / AI 两按钮共用：防重复点击 + 「获取中…」） */
-  @State biliSubtitleBusy: boolean = false;
+  @Local biliSubtitleBusy: boolean = false;
   /** 当前 kind 下的可选字幕（>1 时展示列表让用户挑；空数组 = 无列表） */
-  @State biliSubtitleChoices: SubtitleChoice[] = [];
+  @Local biliSubtitleChoices: SubtitleChoice[] = [];
   /** 正在取数的 B 站字幕选项 id：行内转 LoadingProgress，防重复点选 */
-  @State biliSubtitlePickingId: string = '';
+  @Local biliSubtitlePickingId: string = '';
   /** 字幕可用性探测进行中（按钮后缀「检测中」） */
-  @State biliProbeChecking: boolean = false;
+  @Local biliProbeChecking: boolean = false;
   /** 探测完成（结论已应用：含结论性无 / 瞬时失败 / 本地跳过） */
-  @State biliProbeDone: boolean = false;
+  @Local biliProbeDone: boolean = false;
   /** CC 可用条目数（-1 = 未知：未探测或本地跳过） */
-  @State biliProbeCcCount: number = -1;
+  @Local biliProbeCcCount: number = -1;
   /** AI 可用条目数（-1 = 未知） */
-  @State biliProbeAiCount: number = -1;
+  @Local biliProbeAiCount: number = -1;
   /** AI 条目存在但暂无 URL（B 站惰性生成中）：AI 按钮显示「生成中」并禁用，待「重新检测」 */
-  @State biliProbeAiPending: boolean = false;
+  @Local biliProbeAiPending: boolean = false;
   /** 探测瞬时失败（按钮保持可点，提示行给「重新检测」入口） */
-  @State biliProbeTransientFail: boolean = false;
+  @Local biliProbeTransientFail: boolean = false;
   /** 本地跳过（未登录 / 非 B 站曲目，未发请求）：两按钮禁用 + 提示原因 */
-  @State biliProbeLocalSkip: boolean = false;
+  @Local biliProbeLocalSkip: boolean = false;
   /** 探测提示行文案：未登录 / 非 B 站 / 无字幕 / 生成中 / 检测失败（空串 = 不显示） */
-  @State biliProbeHint: string = '';
+  @Local biliProbeHint: string = '';
   /** 面板打开后探测防抖定时器 id（-1 = 无） */
   private biliProbeDebounceTimer: number = -1;
   /** 探测令牌：切歌 / 面板关闭后的在途探测结果不得再改按钮态 */
@@ -249,19 +332,44 @@ export struct LyricsComponent {
   private biliPartialRefreshTimer: number = -1;
 
   /** 本机 AI 转写：任务进行中（横幅显隐 / 转写按钮禁用） */
-  @StorageProp(STORE_TRANSCRIBE_RUNNING) transcribeRunning: boolean = false;
+  @Computed get transcribeRunning(): boolean {
+    return this.transcribe.lyricTranscribeRunning;
+  }
+
   /** 转写阶段：'decoding'（解码中，不定态）/ 'recognizing'（识别中，带百分比） */
-  @StorageProp(STORE_TRANSCRIBE_PHASE) transcribePhase: string = '';
+  @Computed get transcribePhase(): string {
+    return this.transcribe.lyricTranscribePhase;
+  }
+
   /** 识别进度（0-100 整数；解码阶段恒 0，横幅走不定态） */
-  @StorageProp(STORE_TRANSCRIBE_PROGRESS) transcribeProgress: number = 0;
+  @Computed get transcribeProgress(): number {
+    return this.transcribe.lyricTranscribeProgress;
+  }
+
   /** 转写绑定的曲目 id（完成信号与本曲比对手齐） */
-  @StorageProp(STORE_TRANSCRIBE_TRACK_ID) transcribeTrackId: string = '';
+  @Computed get transcribeTrackId(): string {
+    return this.transcribe.lyricTranscribeTrackId;
+  }
+
   /** 转写完成信号（服务侧自增；本曲完成 → 重载歌词 + 同步桌面歌词） */
-  @StorageProp(STORE_TRANSCRIBE_DONE_SEQ) @Watch('onTranscribeDone') transcribeDoneSeq: number = 0;
+  @Computed get transcribeDoneSeq(): number {
+    return this.transcribe.lyricTranscribeDoneSeq;
+  }
+
   /** 编辑歌词 sheet（长按面板「编辑歌词」打开） */
-  @State showLyricEditSheet: boolean = false;
-  /** 编辑歌词文本区内容（预填当前歌词 LRC 文本，保存走 parseLrcLyric 重解析） */
-  @State lyricEditText: string = '';
+  @Local showLyricEditSheet: boolean = false;
+  /** 编辑歌词逐行模型（结构化编辑，不再是整段 LRC 文本） */
+  @Local lyricEditRows: LyricEditRow[] = [];
+  /** 编辑行 key 自增种子 */
+  private lyricEditKeySeed: number = 0;
+
+  /** 编辑歌词列表视口高度：随行数自适应，上下限 + 矮窗收口 */
+  @Computed
+  get lyricEditListHeight(): number {
+    const perRow: number = Math.round(104);
+    const want: number = Math.min(340, Math.max(140, this.lyricEditRows.length * perRow));
+    return Math.min(want, dialogBodyMaxHeightVp(this.windowHeightVp, 340));
+  }
 
   /** 同曲守卫：封面等字段异步补全不应重置歌词 */
   private lastTrackKey: string = '';
@@ -275,22 +383,29 @@ export struct LyricsComponent {
    * 把歌词层入场状态复位为隐藏 —— 与 onContentExit 复位幂等兜底（那时已是隐藏值，
    * 同值复位不产生属性变化，不会触发动画）。
    */
-  @StorageProp(STORE_PLAYER_OPEN) @Watch('onPlayerOpenChanged') playerOpen: boolean = false;
+  @Computed get playerOpen(): boolean {
+    return this.overlayState.playerOpen;
+  }
+
   /**
    * 收起时内容层柔退信号（seq 递增，写在 Index.closePlayer 的主动画闭包**外**，
    * 仅柔退路径递增）：歌词层 120ms EaseIn 柔退淡出（与控制区同批 LAYER_EXIT_DELAY_CONTROL）。
    */
-  @StorageProp(STORE_PLAYER_CONTENT_EXIT) @Watch('onContentExit') contentExitSeq: number = 0;
+  @Computed get contentExitSeq(): number {
+    return this.overlayState.playerContentExit;
+  }
+
   /**
    * 分层入场：歌词列表主动画期间不可见，
    * 封面落位后与控制区同批（LAYER_DELAY_CONTROL）淡入，只淡入不位移。
    */
-  @State enterOpacity: number = 0;
+  @Local enterOpacity: number = 0;
   /** 柔退闸门：onContentExit 置 true 后，在途的延迟入场闭包不得再把歌词层点亮 */
   private exitRequested: boolean = false;
 
   /** 收起复位：入场状态回隐藏态（幂等兜底，见 playerOpen 注释） */
-  private onPlayerOpenChanged(): void {
+  @SyncMonitor('playerOpen')
+  onPlayerOpenChanged(m: IMonitor): void {
     if (this.playerOpen) {
       return;
     }
@@ -298,7 +413,8 @@ export struct LyricsComponent {
   }
 
   /** 柔退复位：歌词层 120ms EaseIn 淡出 + 拦截在途延迟入场 */
-  private onContentExit(): void {
+  @SyncMonitor('contentExitSeq')
+  onContentExit(m: IMonitor): void {
     this.exitRequested = true;
     this.getUIContext().animateTo(
       {
@@ -313,7 +429,7 @@ export struct LyricsComponent {
   }
 
   aboutToAppear(): void {
-    this.onTrackChanged();
+    this.handleTrackChanged();
     this.exitRequested = false;
     this.getUIContext().animateTo(
       { duration: ENTRANCE_DURATION_MS, curve: Curve.EaseOut, delay: LAYER_DELAY_CONTROL },
@@ -369,7 +485,8 @@ export struct LyricsComponent {
    * 切章：偏移按章级键重读，歌词按章级键重载（去重键含章级 id，天然触发重搜）。
    * 不清封面态（封面归属整曲）；字幕候选 / 探测态属于整片，保留。
    */
-  private onActiveChapterChanged(): void {
+  @SyncMonitor('currentChapterIndex')
+  onActiveChapterChanged(m: IMonitor): void {
     const track: Track | null = this.currentTrack;
     if (track === null || track === undefined || (track.id ?? '').length === 0) {
       return;
@@ -488,9 +605,16 @@ export struct LyricsComponent {
   /** 转写按钮文案：进行中带阶段/百分比，闲时按引擎就绪态显示 */
   private transcribeButtonLabel(): string {
     if (this.transcribeRunning) {
-      return this.transcribePhase === 'decoding'
-        ? '解码中…'
-        : `转写中 ${this.transcribeProgress}%`;
+      if (this.transcribePhase === 'decoding') {
+        return '解码中…';
+      }
+      if (this.transcribePhase === 'downloading') {
+        // 在线获取音频：拿不到总大小时为不定态（无百分比）
+        return this.transcribeProgress > 0
+          ? `获取音频 ${this.transcribeProgress}%`
+          : '获取音频中…';
+      }
+      return `转写中 ${this.transcribeProgress}%`;
     }
     // 引擎就绪显示引擎名（动态值在方法内现算，不进带参 Builder）；
     // 未就绪固定入口名，点击走「前往下载」引导
@@ -498,8 +622,9 @@ export struct LyricsComponent {
   }
 
   /**
-   * 转写可发起：非运行中 +（引擎就绪时）有曲目 + 有本地音频
-   *（track.localFilePath / 下载完成 / 听后缓存任一存在）。纯 stat 判定。
+   * 转写可发起：非运行中 +（引擎就绪时）有曲目 + 有本地音频或可在线解析
+   *（track.localFilePath / 下载完成 / 听后缓存任一存在，或 bvid 非空可在线
+   * 临时获取）。纯 stat 判定。
    * 引擎未就绪时按钮恒可点 —— 点击跳「转写模型」页引导下载，不受音频源限制。
    */
   private canStartTranscribe(): boolean {
@@ -513,7 +638,7 @@ export struct LyricsComponent {
     if (track === null || track === undefined || (track.id ?? '').length === 0) {
       return false;
     }
-    return hasLocalAudioSource(track);
+    return hasLocalAudioSource(track) || (track.bvid ?? '').length > 0;
   }
 
   /** 转写不可用原因（按钮灰显时的提示行；可点 / 运行中返回空串不显示） */
@@ -528,8 +653,8 @@ export struct LyricsComponent {
     if (track === null || track === undefined || (track.id ?? '').length === 0) {
       return '';
     }
-    if (!hasLocalAudioSource(track)) {
-      return '转写需要已下载或已缓存的音频';
+    if (!hasLocalAudioSource(track) && (track.bvid ?? '').length === 0) {
+      return '暂无可转写的音源';
     }
     return '';
   }
@@ -565,47 +690,139 @@ export struct LyricsComponent {
       return;
     }
     const engineName: string = currentEngineLabel();
+    // 无本地音频时在线临时获取整首音频（标准音质约 2MB，用完即删）——
+    // 用户主动发起即允许（蜂窝也放行），弹窗注明流量消耗
+    const onlineNote: string = hasLocalAudioSource(track)
+      ? ''
+      : '\n\n本机暂无该曲音频，将临时在线获取（标准音质约 2MB，消耗流量），转写完成后自动删除。';
     showConfirm(this.getUIContext(), {
       title: 'AI 转写歌词',
-      message: `将用 ${engineName} 模型在本地生成歌词。演唱含伴奏时识别准确率有限，结果作为草稿，请用「编辑歌词」修正。首次加载模型需几秒，期间请保持应用在前台。`,
+      message: `将用 ${engineName} 模型在本地生成歌词。演唱含伴奏时识别准确率有限，结果作为草稿，请用「编辑歌词」修正。首次加载模型需几秒，期间请保持应用在前台。${onlineNote}`,
       confirmText: '开始转写',
       onConfirm: (): void => {
-        void startThirdPartyTranscribe(track);
+        void startThirdPartyTranscribe(track).then((o: AsrTranscribeOutcome): void => {
+          if (!o.ok && !o.cancelled) {
+            postAppToast(o.message, 2400);
+          }
+        });
       }
     });
   }
 
-  /** 打开编辑歌词 sheet：预填当前歌词的 LRC 文本（时间标签 + 行文本） */
+  /** 打开编辑歌词 sheet：把当前歌词转成逐行模型（分 / 秒 / 文本） */
   private openLyricEditor(): void {
     if (this.mLrcEntryList.length === 0) {
       return;
     }
-    this.lyricEditText = serializeLrcEntries(this.mLrcEntryList);
+    const rows: LyricEditRow[] = [];
+    for (let i: number = 0; i < this.mLrcEntryList.length; i++) {
+      const entry: LrcEntry = this.mLrcEntryList[i];
+      const subs: string[] = [];
+      if (entry.subLines !== undefined) {
+        for (let k: number = 0; k < entry.subLines.length; k++) {
+          subs.push(entry.subLines[k]);
+        }
+      }
+      rows.push(new LyricEditRow(++this.lyricEditKeySeed, entry.lineStartTime, entry.lineWords, subs));
+    }
+    this.lyricEditRows = rows;
     this.showLyricEditSheet = true;
   }
 
+  /** 添加一行：时间默认接在末行后 2 秒（无末行则从 0 开始） */
+  private addEditRow(): void {
+    let timeMs: number = 0;
+    if (this.lyricEditRows.length > 0) {
+      const last: LyricEditRow = this.lyricEditRows[this.lyricEditRows.length - 1];
+      const parsed: number = editTimeToMs(last.minuteText, last.secondText);
+      timeMs = parsed >= 0 ? parsed + 2000 : 0;
+    }
+    const next: LyricEditRow[] = [];
+    for (let i: number = 0; i < this.lyricEditRows.length; i++) {
+      next.push(this.lyricEditRows[i]);
+    }
+    next.push(new LyricEditRow(++this.lyricEditKeySeed, timeMs, '', []));
+    this.lyricEditRows = next;
+  }
+
+  /** 删除一行 */
+  private removeEditRow(key: number): void {
+    const next: LyricEditRow[] = [];
+    for (let i: number = 0; i < this.lyricEditRows.length; i++) {
+      if (this.lyricEditRows[i].key !== key) {
+        next.push(this.lyricEditRows[i]);
+      }
+    }
+    this.lyricEditRows = next;
+  }
+
+  /** 失焦归一化：分钟补零（01、02…），秒格式化为 mm 口径的两位小数；非法输入保持原样待保存校验 */
+  private normalizeEditRowTime(row: LyricEditRow): void {
+    const ms: number = editTimeToMs(row.minuteText, row.secondText);
+    if (ms >= 0) {
+      row.minuteText = formatLrcMinutes(ms);
+      row.secondText = formatLrcSeconds(ms);
+    }
+  }
+
   /**
-   * 保存编辑歌词：parseLrcLyric 重解析（行时长 = 相邻行起点差）→
-   * manual 缓存落库（source 'manual-edit'，自动搜索不覆盖）→ 就地刷新 +
-   * 同步桌面歌词。0 行不关窗（toast 提示检查格式）。
+   * 保存编辑歌词：按逐行模型直接构造 LrcEntry（不再经过 LRC 文本解析，
+   * 避免旧方案分钟未补零导致 [1:23.45] 整段解析失败只剩单行的问题）→
+   * 按时间排序、重算行时长 → manual 缓存落库（source 'manual-edit'）→
+   * 就地刷新 + 同步桌面歌词。非法时间 / 全空不关窗。
    */
   private async saveLyricEdit(): Promise<void> {
     const track: Track | null = this.currentTrack;
     if (track === null || track === undefined || (track.id ?? '').length === 0) {
       return;
     }
-    const entries: Array<LrcEntry> = parseLrcLyric(this.lyricEditText);
-    if (entries.length === 0) {
-      postAppToast('未解析到歌词行，请检查格式', 1800);
+    const parsed: LyricEditLine[] = [];
+    for (let i: number = 0; i < this.lyricEditRows.length; i++) {
+      const row: LyricEditRow = this.lyricEditRows[i];
+      const text: string = row.text.trim();
+      if (text.length === 0) {
+        continue;
+      }
+      const timeMs: number = editTimeToMs(row.minuteText, row.secondText);
+      if (timeMs < 0) {
+        postAppToast(`第 ${i + 1} 行时间有误（分钟为整数，秒 0~59.99）`, 2200);
+        return;
+      }
+      const line: LyricEditLine = { timeMs: timeMs, text: text, subLines: row.subLines };
+      parsed.push(line);
+    }
+    if (parsed.length === 0) {
+      postAppToast('请至少保留一行歌词文本', 1800);
       return;
     }
+    parsed.sort((a: LyricEditLine, b: LyricEditLine): number => a.timeMs - b.timeMs);
+
+    const entries: Array<LrcEntry> = [];
     const lines: LyricLine[] = [];
-    for (let i = 0; i < entries.length; i++) {
-      lines.push({
-        time: entries[i].lineStartTime / 1000,
-        text: entries[i].lineWords,
-        words: []
+    for (let i: number = 0; i < parsed.length; i++) {
+      const durMs: number = i < parsed.length - 1
+        ? parsed[i + 1].timeMs - parsed[i].timeMs
+        : Number.MAX_VALUE;
+      const subs: string[] = parsed[i].subLines;
+      entries.push({
+        lineStartTime: parsed[i].timeMs,
+        lineDuration: durMs,
+        lineWords: parsed[i].text,
+        words: [],
+        subLines: subs
       });
+      const line: LyricLine = {
+        time: parsed[i].timeMs / 1000,
+        text: parsed[i].text,
+        words: []
+      };
+      if (subs.length > 0) {
+        line.translation = subs[0];
+      }
+      if (subs.length > 1) {
+        line.romaji = subs[1];
+      }
+      lines.push(line);
     }
     const result: LyricResult = {
       lines: lines,
@@ -622,12 +839,14 @@ export struct LyricsComponent {
     this.lyricScrollEffect = LyricScrollEffect.Line;
     this.lyricInfo = this.buildInfoText(result);
     this.showLyricEditSheet = false;
+    this.lyricEditRows = [];
     this.syncSessionLyric(track);
     postAppToast('歌词已保存', 1600);
   }
 
   /** 转写完成（DONE_SEQ 自增）：本曲 → 重载歌词（manual 缓存命中）+ 同步桌面歌词 */
-  private onTranscribeDone(): void {
+  @SyncMonitor('transcribeDoneSeq')
+  onTranscribeDone(m: IMonitor): void {
     const track: Track | null = this.currentTrack;
     if (track === null || track === undefined || (track.id ?? '').length === 0) {
       return;
@@ -848,7 +1067,8 @@ export struct LyricsComponent {
    * B 站 AI 字幕惰性生成由首次播放器请求触发，面板打开时探测、用户点
    * 按钮时生成已提前进行，直接提升一次点击成功率。
    */
-  private onSheetOpenChanged(): void {
+  @SyncMonitor('showLyricSheet')
+  onSheetOpenChanged(m: IMonitor): void {
     if (this.showLyricSheet) {
       this.biliProbeDebounceTimer = setTimeout((): void => {
         this.biliProbeDebounceTimer = -1;
@@ -1096,7 +1316,7 @@ export struct LyricsComponent {
     this.biliSubtitleBusy = false;
     this.biliSubtitleChoices = [];
     this.biliSubtitlePickingId = '';
-    // 探测状态一并复位：下次开面板（@Watch）重新探测
+    // 探测状态一并复位：下次开面板（@SyncMonitor）重新探测
     this.resetBiliProbe();
   }
 
@@ -1184,7 +1404,13 @@ export struct LyricsComponent {
     }
   }
 
-  onTrackChanged(): void {
+  /** 切歌 @SyncMonitor 入口：首次加载由 aboutToAppear 直调 handleTrackChanged（@SyncMonitor 不响应初始化） */
+  @SyncMonitor('currentTrack')
+  onTrackChanged(m: IMonitor): void {
+    this.handleTrackChanged();
+  }
+
+  handleTrackChanged(): void {
     // 新曲目新封面：失败标记最先复位（下方同曲去重会提前 return）
     this.coverFailed = false;
     const track: Track | null = this.currentTrack;
@@ -1333,7 +1559,7 @@ export struct LyricsComponent {
   }
 
   private coverUrl(): string {
-    // ?. 同时兜住 null 与 undefined（@StorageLink 运行时可能送 undefined）
+    // ?. 同时兜住 null 与 undefined（域类镜像运行时可能送 undefined）
     return this.currentTrack?.coverUrl ?? '';
   }
 
@@ -1409,7 +1635,7 @@ export struct LyricsComponent {
       .alignItems(VerticalAlign.Center)
 
       // 整体偏移：居中大字 + 全宽滑块（±30s、0.1s 步进）。拖动中每步只改内存
-      // lyricOffsetMs（@State → LrcView 的 lyricMilliSecondsTime 即时重算，面板后
+      // lyricOffsetMs（@Local → LrcView 的 lyricMilliSecondsTime 即时重算，面板后
       // 歌词实时偏移预览），松手 / 点按轨道时才一次落盘 —— 拖动不产生偏好写入。
       // onChange 的 Math.round(value * 1000) 兼收两职：ms 取整落盘 + 消除 step 0.1
       // 的浮点尾差（0.1 步进滑条原生 value 会出现 35.70000…76 尾差，取整即净）。
@@ -1838,37 +2064,133 @@ export struct LyricsComponent {
   }
 
   /**
-   * 编辑歌词半模态：TextArea 预填当前歌词的 LRC 文本（`[mm:ss.cc]行文本`），
-   * 可改文字 / 时间戳后保存 —— parseLrcLyric 重解析落 manual 缓存
-   * （source 'manual-edit'，自动搜索不覆盖）。0 行解析结果不关窗（toast 提示）。
+   * 编辑歌词半模态（逐行结构化方案）：
+   * 每行独立编辑「分钟（01分、02分… 两位补零）+ 秒（23.45秒，两位小数）+ 歌词文本」，
+   * 可增删行；保存直接构造 LrcEntry 落 manual 缓存（source 'manual-edit'），
+   * 不再整段 LRC 文本往返解析（旧方案分钟未补零会解析失败只剩修改行）。
    */
   @Builder
   LyricEditSheetHost() {
-    Column({ space: 16 }) {
+    Column({ space: 12 }) {
       Column({ space: 4 }) {
         Text('编辑歌词')
           .fontSize(16)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.text_primary'))
-        Text('每行格式：[分:秒.厘秒] 歌词文本，如 [01:23.45] 歌词内容')
+        Text('逐行修改时间与文字；分钟按 01分、02分… 补零显示，秒保留两位小数（如 23.45秒）')
           .fontSize(12)
           .fontColor($r('app.color.text_secondary'))
       }
       .alignItems(HorizontalAlign.Start)
       .width(StyleConstants.FULL_WIDTH)
 
-      TextArea({ placeholder: '[00:00.00] 歌词文本', text: this.lyricEditText })
+      List({ space: 8 }) {
+        ForEach(this.lyricEditRows, (row: LyricEditRow): void => {
+          ListItem() {
+            Column({ space: 6 }) {
+              Row({ space: 6 }) {
+                TextInput({ text: row.minuteText })
+                  .width(44)
+                  .height(34)
+                  .fontSize(13)
+                  .fontColor($r('app.color.text_primary'))
+                  .textAlign(TextAlign.Center)
+                  .padding(0)
+                  .backgroundColor($r('app.color.bg_card'))
+                  .borderRadius(8)
+                  .caretColor(this.themePrimary)
+                  .onChange((v: string): void => {
+                    row.minuteText = sanitizeEditMinuteInput(v);
+                  })
+                  .onBlur((): void => {
+                    this.normalizeEditRowTime(row);
+                  })
+                Text('分')
+                  .fontSize(12)
+                  .fontColor($r('app.color.text_secondary'))
+                TextInput({ text: row.secondText })
+                  .width(64)
+                  .height(34)
+                  .fontSize(13)
+                  .fontColor($r('app.color.text_primary'))
+                  .textAlign(TextAlign.Center)
+                  .padding(0)
+                  .backgroundColor($r('app.color.bg_card'))
+                  .borderRadius(8)
+                  .caretColor(this.themePrimary)
+                  .onChange((v: string): void => {
+                    row.secondText = sanitizeEditSecondInput(v);
+                  })
+                  .onBlur((): void => {
+                    this.normalizeEditRowTime(row);
+                  })
+                Text('秒')
+                  .fontSize(12)
+                  .fontColor($r('app.color.text_secondary'))
+                Blank()
+                Text('删除')
+                  .fontSize(12)
+                  .fontColor($r('app.color.text_secondary'))
+                  .height(30)
+                  .padding({ left: 10, right: 10 })
+                  .borderRadius(8)
+                  .borderWidth(1)
+                  .borderColor($r('app.color.bg_divider'))
+                  .textAlign(TextAlign.Center)
+                  .stateStyles({
+                    pressed: { .backgroundColor($r('app.color.press_overlay')) },
+                    normal: { .backgroundColor(Color.Transparent) }
+                  })
+                  .onClick((): void => {
+                    this.removeEditRow(row.key);
+                  })
+              }
+              .width(StyleConstants.FULL_WIDTH)
+              .alignItems(VerticalAlign.Center)
+
+              TextInput({ placeholder: '歌词文本', text: row.text })
+                .width(StyleConstants.FULL_WIDTH)
+                .height(38)
+                .fontSize(14)
+                .fontColor($r('app.color.text_primary'))
+                .placeholderColor($r('app.color.text_tertiary'))
+                .placeholderFont({ size: 14 })
+                .backgroundColor($r('app.color.bg_card'))
+                .borderRadius(8)
+                .caretColor(this.themePrimary)
+                .onChange((v: string): void => {
+                  row.text = v;
+                })
+            }
+            .width(StyleConstants.FULL_WIDTH)
+            .padding(10)
+            .borderRadius(12)
+            .backgroundColor($r('app.color.bg_card'))
+            .borderWidth(0.5)
+            .borderColor($r('app.color.bg_divider'))
+          }
+        }, (row: LyricEditRow): string => row.key.toString())
+      }
+      .width(StyleConstants.FULL_WIDTH)
+      .height(this.lyricEditListHeight)
+      .scrollBar(BarState.Off)
+      .edgeEffect(EdgeEffect.Spring)
+
+      Text('＋ 添加一行')
+        .fontSize(13)
+        .fontColor($r('app.color.text_secondary'))
         .width(StyleConstants.FULL_WIDTH)
-        .height(280)
-        .fontSize(14)
-        .fontColor($r('app.color.text_primary'))
-        .placeholderColor($r('app.color.text_tertiary'))
-        .placeholderFont({ size: 14 })
-        .backgroundColor($r('app.color.bg_card'))
-        .borderRadius(12)
-        .padding(12)
-        .onChange((v: string): void => {
-          this.lyricEditText = v;
+        .height(40)
+        .borderRadius(10)
+        .borderWidth(1)
+        .borderColor($r('app.color.bg_divider'))
+        .textAlign(TextAlign.Center)
+        .stateStyles({
+          pressed: { .backgroundColor($r('app.color.press_overlay')) },
+          normal: { .backgroundColor(Color.Transparent) }
+        })
+        .onClick((): void => {
+          this.addEditRow();
         })
 
       Row({ space: 12 }) {
@@ -1922,7 +2244,7 @@ export struct LyricsComponent {
         .height(1)
         .position({ x: 0, y: 0 })
         .hitTestBehavior(HitTestMode.None)
-        .bindSheet($$this.showLyricEditSheet, this.LyricEditSheetHost(), {
+        .bindSheet(this.showLyricEditSheet!!, this.LyricEditSheetHost(), {
           height: SheetSize.FIT_CONTENT,
           preferType: SheetType.BOTTOM,
           dragBar: true,
@@ -1996,11 +2318,13 @@ export struct LyricsComponent {
       }
 
       // 本机 AI 转写进度横幅（全布局生效，服务侧 AppStorage 五键驱动）：
-      // 解码阶段无进度值 → LoadingProgress 不定态；识别阶段按字节推算百分比
-      // Linear 进度条。取消即时生效（seq 失效旧任务，原生解码结果静默丢弃）。
+      // 获取音频（downloading，无本地音频时在线取流）与解码阶段无进度值 /
+      // 拿不到总大小时 LoadingProgress 不定态，有百分比或识别阶段 Linear
+      // 进度条。取消即时生效（seq 失效旧任务，下载 / 解码 / 推理静默中止）。
       if (this.transcribeRunning) {
         Row({ space: 12 }) {
-          if (this.transcribePhase === 'decoding') {
+          if (this.transcribePhase === 'decoding'
+            || (this.transcribePhase === 'downloading' && this.transcribeProgress <= 0)) {
             LoadingProgress()
               .width(18)
               .height(18)
@@ -2009,10 +2333,15 @@ export struct LyricsComponent {
           Column({ space: 6 }) {
             Text(this.transcribePhase === 'decoding'
               ? '正在解码音频…'
-              : `AI 转写中 ${this.transcribeProgress}%`)
+              : this.transcribePhase === 'downloading'
+                ? (this.transcribeProgress > 0
+                  ? `正在获取音频 ${this.transcribeProgress}%`
+                  : '正在获取音频…')
+                : `AI 转写中 ${this.transcribeProgress}%`)
               .fontSize(13)
               .fontColor($r('app.color.text_primary'))
-            if (this.transcribePhase !== 'decoding') {
+            if (this.transcribePhase !== 'decoding'
+              && !(this.transcribePhase === 'downloading' && this.transcribeProgress <= 0)) {
               Progress({ value: this.transcribeProgress, total: 100, type: ProgressType.Linear })
                 .color(this.themePrimary)
                 .backgroundColor($r('app.color.bg_divider'))
@@ -2104,7 +2433,7 @@ export struct LyricsComponent {
     }
     // 分层入场只挂 opacity（不动 layout 属性，避免整树重排）；收起为柔退淡出（onContentExit 的 120ms EaseIn 退场）
     .opacity(this.enterOpacity)
-    .bindSheet($$this.showLyricSheet, this.LyricSheetHost(), {
+    .bindSheet(this.showLyricSheet!!, this.LyricSheetHost(), {
       // FIT_CONTENT：内容只有 ~230vp，固定半屏高在大屏真机上会留大片空白；
       // 贴合内容后与 SettingsPage 弹窗口径一致。
       height: SheetSize.FIT_CONTENT,

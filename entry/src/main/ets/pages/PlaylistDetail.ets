@@ -1,4 +1,4 @@
-﻿/**
+/**
  * 歌单详情页：展示歌单内单曲，支持播放全部 / 多选批量（加入歌单 / 下载 / 移除）/
  * 单曲播放 / 加入队列 / 从歌单移除 / 长按拖动排序 / 一键排序（按名称 / 时长 / 播放量）。
  * 排序开放范围：普通歌单 + 订阅 UP 歌单；收藏夹镜像禁用（顺序由 B 站服务端决定，
@@ -17,7 +17,8 @@
  * 重命名 / 删除歌单入口在歌单列表页行内 ⋮ 菜单。
  */
 
-import { Playlist, Track, DownloadTask, DownloadStatus, buildTrack, VideoDetail, ITEM_DISPLAY_LIST, ITEM_DISPLAY_GRID } from '../model/MusicModels';
+import { Playlist, Track, DownloadTask, DownloadStatus, buildTrack, VideoDetail, ITEM_DISPLAY_GRID, ITEM_DISPLAY_WIDE, RepeatMode } from '../model/MusicModels';
+import { ITEM_WIDE_CARD_EDGE } from '../common/constants/ItemWideCardTokens';
 import { LibraryStore, PlaylistSortKey, PlaylistDedupResult } from '../service/LibraryStore';
 import { isFolderTwoway } from '../service/FavTwowayStore';
 import * as BilibiliApi from '../api/BilibiliApi';
@@ -54,21 +55,19 @@ import {
 import { SearchBox } from '../components/SearchBox';
 import { HeaderIconButton } from '../components/HeaderIconButton';
 import { filterTracksByKeyword } from '../utils/TrackFilter';
+import { shuffledCopy } from '../utils/TrackShuffle';
 import { openCollectionOrPlay } from '../utils/CollectionNavigator';
 import {
   CONTENT_END_OFFSET,
   STORE_CURRENT_TRACK,
-  STORE_DOWNLOAD_TASKS,
-  STORE_ITEM_DISPLAY_STYLE,
-  STORE_LIBRARY_REV,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE,
-  STORE_THEME_DEEP,
-  STORE_THEME_ON,
-  STORE_SELECT_ICONS_HINT_SHOWN,
-  STORE_WINDOW_HEIGHT_VP
+  STORE_SELECT_ICONS_HINT_SHOWN
 } from '../common/Constants';
+import { DownloadsState } from '../common/state/DownloadsState';
+import { LayoutState } from '../common/state/LayoutState';
+import { PlayerState } from '../common/state/PlayerState';
+import { SignalsState } from '../common/state/SignalsState';
+import { ThemeState } from '../common/state/ThemeState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import {
   PairOf,
@@ -127,8 +126,14 @@ function pairKeyOf(pair: PairOf<Track>): string {
  */
 const PLAYLIST_HEADER_ESTIMATE_HEIGHT: number = 178;
 
-@Component
+@ComponentV2
 export struct PlaylistDetail {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  uiSettings: UiSettingsState = UiSettingsState.instance();
+  playerState: PlayerState = PlayerState.instance();
+  downloads: DownloadsState = DownloadsState.instance();
+  signals: SignalsState = SignalsState.instance();
   /** 曲目列表滚动控制器：bindToScrollable 绑给 HDS 标题栏驱动滚动模糊 */
   private listScroller: Scroller = new Scroller();
   /** 头部按钮（播放全部 / 拉取新投稿）沉浸光感材质修饰器：26+ 生效，低版本 no-op 显实色兜底 */
@@ -140,28 +145,37 @@ export struct PlaylistDetail {
    * 已销毁实例。
    */
   private filterDebounceTimer: number = -1;
-  @State playlist: Playlist | null = null;
-  @State titleText: string = '歌单';
+  @Local playlist: Playlist | null = null;
+  @Local titleText: string = '歌单';
   /** 「拉取新投稿」进行中：防止连点重复发请求 */
-  @State upRefreshing: boolean = false;
+  @Local upRefreshing: boolean = false;
 
   /**
    * ⋯ 更多菜单开关（bindMenu isShow 态驱动，API 11 重载）：点击 ⋯ 置 true，
-   * 菜单关闭后经 onDisappear 复位 false（V1 没有 $$ 对 bindMenu.isShow 的
+   * 菜单关闭后经 onDisappear 复位 false（bindMenu.isShow 没有
    * 双向绑定，手动复位是最稳写法；不复位会导致第二次点击 true→true 无变化、
    * 菜单再也弹不出）。
    */
-  @State moreMenuOpen: boolean = false;
+  @Local moreMenuOpen: boolean = false;
+  /**
+   * 随机模式开关：单向订阅内核播放态（由 setRepeatMode 写入）。
+   * 用内核态而非本地 @Local —— 播放页里切了模式，回到本页开关仍准确；
+   * 点开关时不能直接赋值（@Computed 只读），须调 player.setRepeatMode。
+   */
+  @Computed
+  get shuffleMode(): boolean {
+    return this.playerState.shuffle;
+  }
   /**
    * 歌单头部区实测高（vp，bottomBuilder 内层根节点 onAreaChange 回写，随简介行数浮动）。
    * ⚠️ 初值必须为 0：歌单数据来自本地缓存，
    * 列表带着条目与初值一起挂载会让占位条目先按不含头部区的让位量排布、实测回来
    * 再整体下移（内容跳变）。列表挂载门控直接判 headerAreaHeight > 0（见 build 里的
    * if）——barTotalHeight() 恒 > 0 不能当门控。
-   * @Watch（onHeaderMeasured）：门控首次翻转是「定位」下钻入参的一次性消费点
+   * @SyncMonitor（onHeaderMeasured）：门控首次翻转是「定位」下钻入参的一次性消费点
    * （pendingLocateTrackId 非空才做事；后续实测变化因 pending 已清空而空跑）。
    */
-  @State @Watch('onHeaderMeasured') headerAreaHeight: number = 0;
+  @Local headerAreaHeight: number = 0;
 
   /** 目标歌单 id（路由参数 PlaylistDetailRouteParam 带入，aboutToAppear 取参一次） */
   private playlistId: string = '';
@@ -200,27 +214,77 @@ export struct PlaylistDetail {
       (this.listScroller.currentOffset()?.yOffset ?? 0) / MaterialTokens.TITLE_BLUR_END_VP);
   }
   /** 媒体库变更信号：在别处（如弹层里）改到这个歌单时同步刷新 */
-  @StorageLink(STORE_LIBRARY_REV) @Watch('onLibraryChanged') libraryRev: number = 0;
+  @Computed
+  get libraryRev(): number {
+    return this.signals.libraryRev;
+  }
+
   /** 状态栏高度（vp）：标题栏要整体落在状态栏下方，由本页自己顶下来 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
 
   /** 主题色运行时值：头部浅底按钮（Surface 底 + Primary 字）与弹层新建行深粉字（Deep）跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+
   /**
    * 窗口高（vp，Index 常驻回写）：弹窗正文列表的高度上限在矮窗口
    * （Pura X 折叠外屏 326×326 等）按窗口高 90% 收口防截断，
    * 见 dialogBodyMaxHeightVp。
    */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
+  @Computed
+  get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
+
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+
+  @Computed
+  get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
+
   /** 主 CTA 实底上的深字色（播放全部 themePrimary 底 + themeOn 字，设计方案 §2 规则 2） */
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
+  @Computed
+  get themeOn(): string {
+    return this.theme.themeOn;
+  }
+
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时曲目条目两列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   private player: MusicPlayer = MusicPlayer.getInstance();
+
+  /**
+   * 主 CTA 播放：按当前模式铺队列 —— 关=原序 playAll，开=洗牌副本 playAll。
+   * 洗牌只在页面层做（内核 shuffle 私有且是持久模式，区别于「这一次随机铺队」）。
+   */
+  private playByMode(): void {
+    const p: Playlist | null = this.playlist;
+    if (p === null || p.tracks.length === 0) {
+      return;
+    }
+    // 先设内核模式（写 STORE_REPEAT_MODE / STORE_SHUFFLE → 播放页模式图标联动），
+    // 再按模式铺队列。页面层洗牌副本保留（三页统一走 TrackShuffle），内核 setQueue
+    // 也会洗一次，两次都是随机、结果仍随机，无副作用。
+    this.player.setRepeatMode(this.shuffleMode ? RepeatMode.SHUFFLE : RepeatMode.NONE);
+    this.player.playAll(this.shuffleMode ? shuffledCopy(p.tracks) : p.tracks);
+  }
 
   /**
    * 横屏宽屏时两列显示。
@@ -235,7 +299,10 @@ export struct PlaylistDetail {
   }
 
   /** 条目展示（外观设置「条目展示」）：长条（默认）/ 大封面双列网格 */
-  @StorageProp(STORE_ITEM_DISPLAY_STYLE) itemDisplay: string = ITEM_DISPLAY_LIST;
+  @Computed
+  get itemDisplay(): string {
+    return this.uiSettings.itemDisplayStyle;
+  }
 
   /**
    * 大封面模式：曲目以双列网格卡（TrackCard）渲染，竖屏 / 横屏均双列。
@@ -247,17 +314,25 @@ export struct PlaylistDetail {
     return this.itemDisplay === ITEM_DISPLAY_GRID && !this.canReorder();
   }
 
+  /** 16:9 长条卡片模式（长条型布局，TrackItem 内部切宽卡片） */
+  private isWide(): boolean {
+    return this.itemDisplay === ITEM_DISPLAY_WIDE;
+  }
+
   /**
    * 下载任务快照：订阅它只为派生「哪些曲目已下载完成」
    * （下载完成 / 删除时徽标要即时出现 / 消失），本页不做下载管理。
    */
-  @StorageLink(STORE_DOWNLOAD_TASKS) @Watch('onDownloadTasks') downloadTasks: DownloadTask[] = [];
+  @Computed
+  get downloadTasks(): DownloadTask[] {
+    return this.downloads.downloadTasks;
+  }
   /**
    * 已下载完成的曲目 id 集合。刻意用数组而不是 Set ——
-   * @State 感知不到 Set 的内容变化（与 DownloadsPage.selectedIds 同一坑）。
+   * @Local 感知不到 Set 的内容变化（与 DownloadsPage.selectedIds 同一坑）。
    * 曲目行读它显示「已下载」徽标；精确匹配（见 isDownloaded 注释）。
    */
-  @State downloadedIds: string[] = [];
+  @Local downloadedIds: string[] = [];
 
   /**
    * 列表已揭示的曲目切片（SearchPage 排行榜页签同款前端分页）：
@@ -267,7 +342,7 @@ export struct PlaylistDetail {
    * 搜索激活时切片源换成过滤匹配数组（activeSource），语义 = 「当前源的已揭示切片」，
    * 三个渲染分支（网格 / 两列 / 单列）与底部状态行零改动复用。
    */
-  @State tracks: Track[] = [];
+  @Local tracks: Track[] = [];
 
   /**
    * LazyForEach 驱动源（非多选态挂载；多选态 ForEach 读 this.tracks，双路径纪律
@@ -279,36 +354,36 @@ export struct PlaylistDetail {
   /** 两列视图数据源（无状态视图）：trackSource 变化处显式 sync() */
   private trackPairs: PairDataSource<Track> = new PairDataSource<Track>(this.trackSource);
 
-  /** 搜索框文本：输入即本地过滤歌单内曲目（onChange 显式调 onKeywordChanged，不走 @Watch —— UpSpacePage 同款显式调用风格） */
-  @State searchKeyword: string = '';
+  /** 搜索框文本：输入即本地过滤歌单内曲目（onChange 显式调 onKeywordChanged，不走 @SyncMonitor —— 与 UpSpacePage 的 @SyncMonitor 同步风格有意差异） */
+  @Local searchKeyword: string = '';
   /**
    * 本地过滤全量匹配（标题 / 歌手包含关键词，小写化匹配）；
    * 空数组 = 无关键词或 0 命中，靠 searchKeyword 区分。
    * 过滤范围是歌单全量 playlist.tracks 而非已揭示切片 —— 歌单数据本就全量在本地，
    * 未滚动到的曲目也要能搜到（UpSpacePage 只过滤已加载分页，那是远端分页；此处有意差异）。
    */
-  @State filteredTracks: Track[] = [];
+  @Local filteredTracks: Track[] = [];
 
   // ===== 头部操作区三层（设计方案 §2/§3：L1 常态主行 / L2 搜索态 / L3 更多菜单） =====
   /** 搜索态：点 🔍 进入（整行原位切换为独占输入行），取消 / 返回键退出（§3.4） */
-  @State searchMode: boolean = false;
+  @Local searchMode: boolean = false;
   /**
    * 菜单排序项 ✓ 回显（会话级，无持久化）：自动排序本是一次性动作
    * （sortPlaylistTracks 注释口径），✓ 只是当次会话的回显，重进页面即清。
    */
-  @State lastSortKey: PlaylistSortKey | null = null;
+  @Local lastSortKey: PlaylistSortKey | null = null;
 
   // ===== 曲目多选（头部「选择」按钮进入，批量加入歌单 / 下载 / 移除） =====
   /** 多选模式：true = 头部「选择」已进入，点条目切换选中、搜索区淡出为动作区、「⋯」隐藏 */
-  @State selecting: boolean = false;
+  @Local selecting: boolean = false;
   /**
    * 选中曲目 id 集（track.id）。切换一律**整表重赋值**（不用 push/splice
-   * 原地改）：@State 对数组重赋值的观测路径最稳，配合 TrackItem/TrackCard 的
-   * selected @Prop 逐条驱动勾选回显。
+   * 原地改）：@Local 对数组重赋值的观测路径最稳，配合 TrackItem/TrackCard 的
+   * selected @Param 逐条驱动勾选回显。
    */
-  @State selectedIds: string[] = [];
+  @Local selectedIds: string[] = [];
   /** 多选批量下载串行入队进行中（防重复点击：再点「下载」提示稍候） */
-  @State downloadingSelected: boolean = false;
+  @Local downloadingSelected: boolean = false;
   /** 「加入歌单」弹窗曲目（多选批量入口专用） */
   private pickerTracks: Track[] = [];
   /** 弹窗打开时的可加歌单快照（「新建歌单并加入」的重名检查基于它即可） */
@@ -325,15 +400,15 @@ export struct PlaylistDetail {
    * 子页转场的横移量（相对页面自身宽度）：常驻 '0%'，
    * 转场代理里按 push/pop 方向临时改写（见 navTransitionDelegate）。
    */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   /**
    * 头部区展示用的派生字段（load() 时重算）：@Builder 体内不放局部声明、
    * 也不便反复对 playlist 判空，元信息 / 封面 / 简介统一在 load() 算好成串。
    */
-  @State coverUrl: string = '';
-  @State metaText: string = '';
-  @State descText: string = '';
+  @Local coverUrl: string = '';
+  @Local metaText: string = '';
+  @Local descText: string = '';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，
@@ -348,7 +423,7 @@ export struct PlaylistDetail {
     // 等列表挂载门控翻转（onHeaderMeasured）后消费一次。
     this.pendingLocateTrackId = routeParam !== null ? routeParam.locateTrackId : '';
     this.load();
-    // @Watch 不为 @StorageLink 的初始同步触发（工程内已踩过两次的坑），
+    // @SyncMonitor 不为镜像初始化触发（工程内已踩过两次的坑），
     // 这里必须补一次已下载集合的初算；ensureLoaded 幂等 —— AppContainer 启动链
     // 已装填过的话这是空操作，冷启动直接进本页时它负责推第一份快照。
     this.rebuildDownloadedIds();
@@ -394,23 +469,39 @@ export struct PlaylistDetail {
   }
 
   /** 下载快照到达：重建「已下载完成」曲目 id 集合（COMPLETED 且文件还在才算数） */
-  private onDownloadTasks(): void {
+  @SyncMonitor('downloadTasks')
+  onDownloadTasks(m: IMonitor): void {
     this.rebuildDownloadedIds();
   }
 
   private rebuildDownloadedIds(): void {
     const ids: string[] = [];
+    const seen: Set<string> = new Set<string>();
     for (let i = 0; i < this.downloadTasks.length; i++) {
       const t: DownloadTask = this.downloadTasks[i];
       if (t.status === DownloadStatus.COMPLETED && t.localFilePath.length > 0
-        && ids.indexOf(t.musicId) < 0) {
+        && !seen.has(t.musicId)) {
+        seen.add(t.musicId);
         ids.push(t.musicId);
       }
     }
     // 集合没变就不动数据源：下载快照每 500ms 推一次（进度推进也推），
     // LazyForEach 徽标靠整表重载刷新，无差别 reload 会让列表在下载中频繁重建。
-    const changed: boolean = ids.length !== this.downloadedIds.length
-      || ids.some((id: string): boolean => this.downloadedIds.indexOf(id) < 0);
+    // diff 走普通 Set O(n) 比较：@Local 代理数组逐元素 indexOf 是 O(n²)，
+    // 大歌单批量下载时占满主线程会触发 THREAD_BLOCK_6S 冻屏。
+    const oldSet: Set<string> = new Set<string>();
+    for (let i = 0; i < this.downloadedIds.length; i++) {
+      oldSet.add(this.downloadedIds[i]);
+    }
+    let changed: boolean = ids.length !== oldSet.size;
+    if (!changed) {
+      for (let i = 0; i < ids.length; i++) {
+        if (!oldSet.has(ids[i])) {
+          changed = true;
+          break;
+        }
+      }
+    }
     this.downloadedIds = ids;
     if (changed) {
       this.syncTrackSource();
@@ -462,7 +553,8 @@ export struct PlaylistDetail {
     return undefined;
   }
 
-  onLibraryChanged(): void {
+  @SyncMonitor('libraryRev')
+  onLibraryChanged(m: IMonitor): void {
     this.load();
   }
 
@@ -658,11 +750,12 @@ export struct PlaylistDetail {
   }
 
   /**
-   * 头部区实测回写（@Watch onHeaderMeasured）：列表挂载门控首次翻转
+   * 头部区实测回写（@SyncMonitor onHeaderMeasured）：列表挂载门控首次翻转
    * 且带入参定位（歌单页签「定位」下钻）→ 消费一次；
    * pending 清空后后续实测变化（横竖屏切换等）空跑，不重复定位。
    */
-  private onHeaderMeasured(): void {
+  @SyncMonitor('headerAreaHeight')
+  onHeaderMeasured(m: IMonitor): void {
     if (this.headerAreaHeight > 0 && this.pendingLocateTrackId.length > 0) {
       const trackId: string = this.pendingLocateTrackId;
       this.pendingLocateTrackId = '';
@@ -1551,14 +1644,17 @@ export struct PlaylistDetail {
         // ── 常态行（L1）──
         if (!this.selecting && !this.searchMode) {
           Row({ space: 8 }) {
-            // 主 CTA：有曲目才显示；layoutWeight(1) 吃掉全部剩余宽度
+            // 主 CTA：有曲目才显示；layoutWeight(1) 吃掉全部剩余宽度。
+            // 与右侧 shuffle 小按钮共用一个位置：小按钮切模式，本按钮文案/图标
+            // 随之变（播放全部 ↔ 随机播放），点击按当前模式铺队列。
             if (this.playlist && this.playlist.tracks.length > 0) {
               Button() {
                 Row({ space: 6 }) {
-                  SymbolGlyph($r('sys.symbol.play_fill'))
+                  SymbolGlyph(this.shuffleMode
+                    ? $r('sys.symbol.shuffle') : $r('sys.symbol.play_fill'))
                     .fontSize(15)
                     .fontColor([this.themeOn])
-                  Text('播放全部')
+                  Text(this.shuffleMode ? '随机播放' : '播放全部')
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.themeOn)
@@ -1570,8 +1666,17 @@ export struct PlaylistDetail {
               .backgroundColor(this.themePrimary)
               .layoutWeight(1)
               .onClick((): void => {
-                if (this.playlist) {
-                  this.player.playAll(this.playlist.tracks);
+                this.playByMode();
+              })
+              // 随机播放模式开关（小按钮）：active=已开启 → 主题色实底高亮
+              HeaderIconButton({
+                icon: $r('sys.symbol.shuffle'),
+                accessibilityLabel: '切换随机播放模式',
+                active: this.shuffleMode,
+                onClickAction: (): void => {
+                  // @Computed 只读：必须经内核 setRepeatMode 切模式，
+                  // 它同时写 STORE_SHUFFLE → 本开关与播放页图标一起刷新。
+                  this.player.setRepeatMode(this.shuffleMode ? RepeatMode.NONE : RepeatMode.SHUFFLE);
                 }
               })
             }
@@ -1918,7 +2023,7 @@ export struct PlaylistDetail {
   /**
    * 大封面网格配对行（ListItem 内容）：LazyForEach / ForEach 双渲染路径共用。
    * 选择态在这读取（UpSpacePage.GridPairRow 同款）：ForEach 路径（多选态挂载）
-   * 随页面 @State 重跑 builder 就地更新勾选；LazyForEach 路径仅在非多选态挂载，
+    * 随页面 @Local 重跑 builder 就地更新勾选；LazyForEach 路径仅在非多选态挂载，
    * 选择态恒为关。
    */
   @Builder
@@ -1978,6 +2083,7 @@ export struct PlaylistDetail {
       TrackItem({
         track: pair.first,
         entranceIndex: pIndex * 2,
+        inlineCard: this.isWide(),
         // 已下载徽标：LazyForEach 路径靠 rebuildDownloadedIds 集合变化时
         // syncTrackSource 整表重载刷新（见其注释）
         downloaded: this.isDownloaded(pair.first),
@@ -1995,6 +2101,7 @@ export struct PlaylistDetail {
         TrackItem({
           track: pair.second,
           entranceIndex: pIndex * 2 + 1,
+          inlineCard: this.isWide(),
           downloaded: this.isDownloaded(pair.second),
           onPlay: (tr: Track): void => {
             this.onRowPlay(tr);
@@ -2012,6 +2119,10 @@ export struct PlaylistDetail {
       }
     }
     .width('100%')
+    .padding({
+      left: this.isWide() ? ITEM_WIDE_CARD_EDGE : 0,
+      right: this.isWide() ? ITEM_WIDE_CARD_EDGE : 0
+    })
   }
 
   /** 单列行（ListItem 内容）：双渲染路径共用，选择态读取见 GridPairRow */
@@ -2021,8 +2132,8 @@ export struct PlaylistDetail {
       track: t,
       entranceIndex: index,
       // 已下载徽标：LazyForEach 路径靠 rebuildDownloadedIds 集合变化时
-      // syncTrackSource 整表重载刷新，与下载页「正在播放」（@StorageProp
-      // 组件内自订阅）不同——downloaded 是 @Prop，页面级重载才回得来
+      // syncTrackSource 整表重载刷新，与下载页「正在播放」（@Computed
+      // 组件内自订阅）不同——downloaded 是 @Param，页面级重载才回得来
       downloaded: this.isDownloaded(t),
       onPlay: (tr: Track): void => {
         this.onRowPlay(tr);
@@ -2060,9 +2171,9 @@ export struct PlaylistDetail {
               }
                // 条目渲染（UpSpacePage 同款双路径纪律）：
                // 非多选走 LazyForEach（trackSource / trackPairs 按需建行，
-               // 千首歌单首屏不再全量构建节点），多选走 ForEach（读 @State tracks，
-               // 随页面 @State 重跑 itemGenerator 就地更新勾选回显 ——
-               // LazyForEach 只认数据源通知，选择态 @Prop 不会随 @State 同步）；
+                // 千首歌单首屏不再全量构建节点），多选走 ForEach（读 @Local tracks，
+                // 随页面 @Local 重跑 itemGenerator 就地更新勾选回显 ——
+                // LazyForEach 只认数据源通知，选择态 @Param 不会随 @Local 同步）；
                // 进出多选切换渲染控件的一次性整表重建视为模式转场。
                // 多选三件套（selecting / selected / onToggleSelect）在行 @Builder
                //（GridPairRow / TwoColPairRow / SingleTrackRow）内接线。
@@ -2081,7 +2192,7 @@ export struct PlaylistDetail {
                // 大封面模式（外观设置「条目展示」）：不可排序歌单
                //（收藏夹镜像等）的曲目配对成双列网格卡（TrackCard），竖屏 /
                // 横屏均双列；可排序歌单恒为长条（isGrid() 已含 !canReorder 门控，
-               // 拖动排序优先于展示样式）。已下载徽标读 @State downloadedIds
+                // 拖动排序优先于展示样式）。已下载徽标读 @Local downloadedIds
                //（LazyForEach 路径的刷新机制见 rebuildDownloadedIds）。
               if (this.isGrid()) {
                 if (this.selecting) {

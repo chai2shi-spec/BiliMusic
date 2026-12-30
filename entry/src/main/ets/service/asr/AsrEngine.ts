@@ -31,6 +31,8 @@ export interface AsrTranscribeRequest {
 export interface AsrLine {
   /** 行起始时间，单位秒 */
   time: number;
+  /** 行结束时间，单位秒（区间时间轴，落歌词仍用 time） */
+  endSec: number;
   /** 识别文本 */
   text: string;
 }

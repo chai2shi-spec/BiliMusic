@@ -18,10 +18,7 @@
  */
 
 import {
-  CONTENT_END_OFFSET,
-  STORE_CLOUD_SYNC_REV,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP
+  CONTENT_END_OFFSET
 } from '../common/Constants';
 import { Playlist } from '../model/MusicModels';
 import { NavStackHolder } from '../service/NavStackHolder';
@@ -58,6 +55,8 @@ import {
   peekBackup,
   restoreBackup
 } from '../service/LocalBackup';
+import { LayoutState } from '../common/state/LayoutState';
+import { SignalsState } from '../common/state/SignalsState';
 
 /**
  * 剪贴板导入授权弹窗：官方 CustomContentDialog 承载（正文 + 系统粘贴按钮）。
@@ -72,16 +71,32 @@ import {
  * （默认样式天然满足安全控件「文字完整显示 + 对比度」红线）。
  */
 
-@Component
+@ComponentV2
 export struct PlaylistBackupPage {
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
+  signals: SignalsState = SignalsState.instance();
   /** 状态栏高度（vp）：HDS 标题栏 avoidLayoutSafeArea 后栏顶 = safeTop，内容让位量要含它 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：内容末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 当前横竖屏（Index 常驻注册写入）：内容列 840 口径取值用 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /** 滚动控制器：bindToScrollable 绑给 HDS 标题栏，滚动模糊效果依赖此绑定 */
   private pageScroller: Scroller = new Scroller();
 
@@ -94,12 +109,15 @@ export struct PlaylistBackupPage {
   }
 
   /** 子页转场的横移量（相对页面自身宽度）：转场代理里按 push/pop 方向临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   /** 云同步入口行副标题（探针 + 读取时间 + 歌单数；未开启时给开启指引） */
-  @State cloudEntrySubtitle: string = '';
+  @Local cloudEntrySubtitle: string = '';
   /** 云同步页刷新信号：同步轮结束 bump 时刷新入口行副标题 */
-  @StorageLink(STORE_CLOUD_SYNC_REV) @Watch('onCloudSyncRevChanged') cloudSyncRev: number = 0;
+  @Computed
+  get cloudSyncRev(): number {
+    return this.signals.cloudSyncRev;
+  }
 
   /**
    * 「从剪贴板导入歌单」授权弹窗 controller：官方 CustomContentDialog 承载。
@@ -154,7 +172,8 @@ export struct PlaylistBackupPage {
     this.cloudEntrySubtitle = `已连接 · ${when} · ${scope.length} 个歌单`;
   }
 
-  private onCloudSyncRevChanged(): void {
+  @SyncMonitor('cloudSyncRev')
+  onCloudSyncRevChanged(m: IMonitor): void {
     this.refreshCloudEntrySubtitle();
   }
 
@@ -482,15 +501,25 @@ export struct PlaylistBackupPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
       List({ scroller: this.pageScroller }) {
         // 顶部空白占位条目（官方沉浸口径）：高度 = safeTop + 56（MINI 标题栏），
         // 静止位首个真实条目恰从栏底起排，滚动时从材质下方穿过。
-        ListItem() {
-          Row()
-            .width('100%')
-            .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+        if (!this.embedded) {
+          ListItem() {
+            Row()
+              .width('100%')
+              .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+          }
         }
 
         ListItem() {
@@ -583,7 +612,7 @@ export struct PlaylistBackupPage {
       // 底部让位：列表末尾可滚动至手势区上方，不被遮挡
       .contentEndOffset(CONTENT_END_OFFSET + this.safeBottom)
       // 大屏适配：内容列收窄居中（与原设置页同口径走 TwoColumnLayout.contentMaxWidth）
-      .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+      .constraintSize({ maxWidth: this.embedded ? 10000 : TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
       // 自绘渐变模糊层驱动：逐帧更新 + 停止校准终态（渐变软边由 overlay 承担）
       .onDidScroll((xOffset: number, yOffset: number): void => {
         this.syncTopBlurProgress();
@@ -593,11 +622,21 @@ export struct PlaylistBackupPage {
       })
 
       // 顶栏渐变模糊层：盖 List 内容之上（z 序低于 HDS titleBar），进度命令式驱动
-      TopGradientBlurOverlay({
-        barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
-        updater: this.topBlurUpdater
-      })
+      if (!this.embedded) {
+        TopGradientBlurOverlay({
+          barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
+          updater: this.topBlurUpdater
+        })
       }
+      }
+      .width('100%')
+      .height('100%')
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏：材质 / 滚动模糊 / 温控统一由 HdsTitleBarStyle 决策
     //（HDS 内置滚动效果关闭：渐变模糊由自绘 TopGradientBlurOverlay 承担，防双重模糊）

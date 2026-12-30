@@ -36,6 +36,20 @@ export function toThumbUrl(url: string, size: number): string {
   return `${base}@${size}w_${size}h_1c.jpg`;
 }
 
+/**
+ * B 站图床非方形缩略图：`@{w}w_{h}h_1c.jpg`（1c 按目标宽高比裁切）。
+ *
+ * 用于已知显示宽高比的场景（16:9 长条封面等）。规则同 toThumbUrl
+ * （只处理 hdslb.com 图床、带 @ 不再加后缀、协议统一转 https）。
+ */
+export function toDynThumbUrl(url: string, w: number, h: number): string {
+  const base: string = toHttpsUrl(url);
+  if (base.length === 0 || base.indexOf('hdslb.com') < 0 || base.indexOf('@') >= 0) {
+    return base;
+  }
+  return `${base}@${w}w_${h}h_1c.jpg`;
+}
+
 const NOISE: RegExp =
   /(official|lyrics?|audio|video|m\/?v|hd|4k|8k|live|cover|remix|remaster|reimagined|suno|feat\.?|ft\.?|prod\.?|demo|hi-?res|ost|bgm|歌词|动态歌词|高音质|无损|纯享|完整版|官方|现场|翻唱|翻自|改编|原唱|伴奏|钢琴版|弹唱|直播|街唱|试听|修复|重制|超清|字幕|珍藏|节目|片段|合集|歌单|循环|精选|盘点|排行|榜单|小时|分钟|首|教学|讲解)/i;
 const CJK_NOISE: RegExp =
@@ -381,6 +395,32 @@ export function formatDurationText(seconds: number): string {
     return `${h}:${mm}:${ss}`;
   }
   return `${m}:${ss}`;
+}
+
+/** 万/亿缩写保留 1 位小数，整数时省略小数（1.0万 → 1万） */
+function trimDecimal(v: number): string {
+  const s: string = v.toFixed(1);
+  return s.endsWith('.0') ? s.substring(0, s.length - 2) : s;
+}
+
+/**
+ * 播放量文本（B 站式万/亿缩写）。
+ *
+ * 返回**空串**表示「没有播放量」而不显示占位：`!(n > 0)` 把 undefined /
+ * NaN / 0 全挡掉（部分数据源不带 playCount）。
+ * 规则：≥1 亿「x.x亿」、≥1 万「x.x万」（小数 .0 省略），其余原样取整。
+ */
+export function formatPlayCount(n: number): string {
+  if (!(n > 0)) {
+    return '';
+  }
+  if (n >= 100000000) {
+    return `${trimDecimal(n / 100000000)}亿`;
+  }
+  if (n >= 10000) {
+    return `${trimDecimal(n / 10000)}万`;
+  }
+  return String(Math.floor(n));
 }
 
 /**

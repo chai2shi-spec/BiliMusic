@@ -38,7 +38,9 @@ import {
   BILI_LOGIN_STATISTICS,
   BILI_LOGIN_STATISTICS_ANDROID,
   BILI_PASSPORT,
-  BILI_TV_UA
+  BILI_TV_UA,
+  BILI_WWW,
+  STORE_USB_DAC_ROUTED
 } from '../common/Constants';
 import {
   AudioStream,
@@ -2399,6 +2401,11 @@ function resolveAudioSelection(playData: PlayUrlData, preferredQuality: number):
   }
   const streams: AudioStream[] = collectAudioStreams(playData);
   if (streams.length > 0) {
+    // USB DAC 已路由：仅打可观测性日志（应用级路由下系统按 DAC 能力匹配，
+    // 档位仍由用户明确偏好决定，不擅自提升覆盖用户选择）。
+    if (AppStorage.get<boolean>(STORE_USB_DAC_ROUTED) ?? false) {
+      console.info(`usb dac: audio selection on DAC output, quality=${preferredQuality}`);
+    }
     const best: AudioStream = pickAudioStream(streams, preferredQuality);
     // 备用直链只取前 3 条：主直链被 CDN 拒绝 / 挂死时的快速回退用不了那么多，
     // 多了只是白占 sourceCache 的内存。normalizeAudioStream 在 quality>0 的
@@ -3082,10 +3089,26 @@ async function collectFavByOrderedIds(
   pageDelayMs: number,
   knownBvids: string[]
 ): Promise<FavAllResult> {
-  const idsTotal: number = ids.length;
+  // 去重：ids 接口偶发对同一 bvid 返回多条（快速取消又收藏 / 服务端索引抖动，
+  // B 站自家 UI 也有「收藏夹里同一视频出现两条」的实例）。重复 bvid 一旦进入镜像
+  // 就是重复 track.id → LazyForEach 重复 key 串行渲染（后面的行显示成别的视频）。
+  // 必须放在 capped 判定之前：重复条目虚增总数会把没超限的夹误判成「超上限」（禁删）。
+  const seenBvids: Set<string> = new Set<string>();
+  const uniqueIds: FavIdEntry[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const bvid: string = ids[i].bvid;
+    if (!seenBvids.has(bvid)) {
+      seenBvids.add(bvid);
+      uniqueIds.push(ids[i]);
+    }
+  }
+  if (uniqueIds.length !== ids.length) {
+    console.warn(`fav ids channel: dropped ${ids.length - uniqueIds.length} duplicate bvid(s)`);
+  }
+  const idsTotal: number = uniqueIds.length;
   /** 超过单歌单上限 → 只镜像最新的前 expectedMax 条，且禁止删除（与旧口径一致） */
   const capped: boolean = idsTotal > expectedMax;
-  const order: FavIdEntry[] = capped ? ids.slice(0, expectedMax) : ids;
+  const order: FavIdEntry[] = capped ? uniqueIds.slice(0, expectedMax) : uniqueIds;
   const known: Set<string> = new Set<string>(knownBvids);
 
   // 需要详情的 bvid = 本地没有的
@@ -3189,6 +3212,9 @@ async function collectFavByFullPages(
   pageDelayMs: number
 ): Promise<FavAllResult> {
   const collected: FavResourceItem[] = [];
+  /** 跨页去重：order=mtime 分页在 mtime 相同时排序不稳定，同一 bvid 会跨页重复出现
+   *  （同步进行中收藏状态变化导致的条目跨页漂移同理），不去重会写进重复 track.id。 */
+  const seenBvids: Set<string> = new Set<string>();
   let fn: number = 1;
   let complete: boolean = false;
   let failReason: string = '';
@@ -3213,7 +3239,11 @@ async function collectFavByFullPages(
       break;
     }
     for (let i = 0; i < page.items.length; i++) {
-      collected.push(page.items[i]);
+      const it: FavResourceItem = page.items[i];
+      if (!seenBvids.has(it.bvid)) {
+        seenBvids.add(it.bvid);
+        collected.push(it);
+      }
     }
     pages = pages + 1;
     if (fn === 1) {
@@ -3750,6 +3780,16 @@ export async function getToView(): Promise<BiliToViewItem[]> {
 }
 
 /**
+ * aid / cid 回退参数（音乐中心伪 id 场景：view 接口 -404 时按 aid 换详情、
+ * 按 cid 对多 P 稿件定位分 P）。具名接口供 .ets 调用方构造字面量（ArkTS
+ * 禁匿名对象类型）。
+ */
+export interface VideoIdFallback {
+  aid?: string | number;
+  cid?: string | number;
+}
+
+/**
  * 解析一条视频的音频直链。
  *
  * @param preferredQuality 首选音频档位 id（见 model/MusicModels.downloadQualityId）。
@@ -3759,7 +3799,7 @@ export async function getToView(): Promise<BiliToViewItem[]> {
  */
 export async function extractAudioFromVideo(
   bvid: string,
-  fallback?: { aid?: string | number; cid?: string | number },
+  fallback?: VideoIdFallback,
   preferredQuality: number = 0,
   refresh: boolean = false
 ): Promise<TrackSource> {
@@ -4183,6 +4223,11 @@ export interface GeetestProof {
   challenge: string;
   validate: string;
   seccode: string;
+  /** 极验 v4（recaptcha_type=geetest4）四件套；v3 为 undefined */
+  lotNumber?: string;
+  captchaOutput?: string;
+  passToken?: string;
+  genTime?: string;
 }
 
 /** App 端登录成功形态：cookie_info 拼好的 `k=v; ` 串 + token_info 两枚令牌 */
@@ -4217,6 +4262,8 @@ export interface PwdLoginResult {
   gt: string;
   challenge: string;
   recaptchaToken: string;
+  /** 极验形态：'geetest4' = v4，其余按 v3 */
+  recaptchaType: string;
 }
 
 /** App 短信验证码发送结果（sendAppSmsCode） */
@@ -4228,6 +4275,10 @@ export interface AppSmsSendResult {
   gt: string;
   challenge: string;
   recaptchaToken: string;
+  /** 极验形态：'geetest4' = v4，其余按 v3 */
+  recaptchaType: string;
+  /** 实际签发 captcha_key 的登录域（86104 自动换域后为换域结果，login 必须同域） */
+  domain: string;
 }
 
 /** 安心中心账号信息（fetchSafeCenterInfo） */
@@ -4241,6 +4292,7 @@ export interface SafeCenterCapture {
   gt: string;
   challenge: string;
   recaptchaToken: string;
+  recaptchaType: string;
 }
 
 /** web key 产物：hash 是密码加密盐，key 是 PEM SPKI 公钥 */
@@ -4319,6 +4371,60 @@ interface AppSmsSendDataRaw {
   recaptcha_url?: string;
 }
 
+interface WebCaptchaEnvelope {
+  code: number;
+  message?: string;
+  data?: WebCaptchaDataRaw;
+}
+
+interface WebCaptchaDataRaw {
+  token?: string;
+  recaptcha_type?: string;
+  geetest?: WebCaptchaGeetestRaw;
+}
+
+interface WebCaptchaGeetestRaw {
+  gt?: string;
+  challenge?: string;
+}
+
+interface WebSmsEnvelope {
+  code: number;
+  message?: string;
+  data?: WebSmsDataRaw;
+}
+
+interface WebSmsDataRaw {
+  captcha_key?: string;
+}
+
+interface WebSmsLoginEnvelope {
+  code: number;
+  message?: string;
+  data?: WebSmsLoginDataRaw;
+}
+
+interface WebSmsLoginDataRaw {
+  status?: number;
+  message?: string;
+  url?: string;
+  refresh_token?: string;
+}
+
+/** 网页版短信验证码人机校验参数（source=main_web 的 captcha 接口） */
+export interface WebSmsCaptcha {
+  gt: string;
+  challenge: string;
+  recaptchaToken: string;
+  recaptchaType: string;
+}
+
+/** 网页版短信登录结果（Cookie 走响应 Set-Cookie） */
+export interface WebSmsLoginResult {
+  responseCookies: string;
+  refreshToken: string;
+}
+
 interface SafeCenterInfoEnvelope {
   code: number;
   message?: string;
@@ -4344,6 +4450,7 @@ interface PreCaptureDataRaw {
   gee_gt?: string;
   gee_challenge?: string;
   recaptcha_token?: string;
+  recaptcha_type?: string;
 }
 
 interface CaptchaKeyEnvelope {
@@ -4399,13 +4506,33 @@ function buildAppLoginHeaders(domain: string = LOGIN_DOMAIN_HD): Record<string, 
 /** App 登录请求公共选项：裸请求（不带旧 Cookie / Referer），Content-Type 表单 */
 function appLoginOptions(domain: string = LOGIN_DOMAIN_HD): HttpRequestOptions {
   const headers: Record<string, string> = buildAppLoginHeaders(domain);
-  headers['Content-Type'] = 'application/x-www-form-urlencoded';
+  headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=utf-8';
   return {
     method: http.RequestMethod.POST,
     headers: headers,
     skipCookie: true,
     skipReferer: true
   };
+}
+
+/**
+ * 签名表单 POST（PiliPlus Request().post(data:) 同款）：参数全部放表单体，
+ * 不拼 URL query。passport 写接口按表单体取值，query 形态可能被风控降级
+ * （短信发送 86104 即此形态触发）。
+ */
+async function postSignedPassport<T>(path: string, params: Record<string, string>,
+  domain: string = LOGIN_DOMAIN_HD, extraHeaders?: Record<string, string>): Promise<T> {
+  const options: HttpRequestOptions = appLoginOptions(domain);
+  options.body = appSignQueryForDomain(params, domain);
+  if (extraHeaders !== undefined) {
+    const headers: Record<string, string> = options.headers ?? {};
+    const keys: string[] = Object.keys(extraHeaders);
+    for (let i = 0; i < keys.length; i++) {
+      headers[keys[i]] = extraHeaders[keys[i]];
+    }
+    options.headers = headers;
+  }
+  return HttpUtil.requestJson<T>(`${BILI_PASSPORT}${path}`, options);
 }
 
 const RANDOM_CHARS: string = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
@@ -4600,15 +4727,21 @@ export async function loginByPwd(username: string, password: string,
     'username': username
   };
   if (proof !== null) {
-    params['gee_challenge'] = proof.challenge;
-    params['gee_seccode'] = proof.seccode;
-    params['gee_validate'] = proof.validate;
+    if (proof.lotNumber !== undefined && proof.lotNumber.length > 0) {
+      params['lot_number'] = proof.lotNumber;
+      params['captcha_output'] = proof.captchaOutput ?? '';
+      params['pass_token'] = proof.passToken ?? '';
+      params['gen_time'] = proof.genTime ?? '';
+    } else {
+      params['gee_challenge'] = proof.challenge;
+      params['gee_seccode'] = proof.seccode;
+      params['gee_validate'] = proof.validate;
+    }
   }
   if (recaptchaToken.length > 0) {
     params['recaptcha_token'] = recaptchaToken;
   }
-  const resp: PwdLoginEnvelope = await HttpUtil.requestJson<PwdLoginEnvelope>(
-    `${BILI_PASSPORT}${path}?${appSignQuery(params)}`, appLoginOptions());
+  const resp: PwdLoginEnvelope = await postSignedPassport<PwdLoginEnvelope>(path, params);
   if (resp.code === 0) {
     const dataStatus: number = resp.data?.status ?? -1;
     if (dataStatus === 0) {
@@ -4616,18 +4749,18 @@ export async function loginByPwd(username: string, password: string,
       if (token === null) {
         return {
           status: -1, message: '接口未返回身份信息（可能账号风控），请尝试其它登录方式',
-          token: null, riskUrl: '', gt: '', challenge: '', recaptchaToken: ''
+          token: null, riskUrl: '', gt: '', challenge: '', recaptchaToken: '', recaptchaType: ''
         };
       }
       return { status: 0, message: resp.message ?? '', token: token,
-        riskUrl: '', gt: '', challenge: '', recaptchaToken: '' };
+        riskUrl: '', gt: '', challenge: '', recaptchaToken: '', recaptchaType: '' };
     }
     if (dataStatus === 2) {
       return { status: 2, message: resp.data?.url ?? '', token: null,
-        riskUrl: resp.data?.url ?? '', gt: '', challenge: '', recaptchaToken: '' };
+        riskUrl: resp.data?.url ?? '', gt: '', challenge: '', recaptchaToken: '', recaptchaType: '' };
     }
     return { status: dataStatus, message: resp.message ?? '登录失败', token: null,
-      riskUrl: '', gt: '', challenge: '', recaptchaToken: '' };
+      riskUrl: '', gt: '', challenge: '', recaptchaToken: '', recaptchaType: '' };
   }
   if (resp.code === -105) {
     const captureUrl: string = resp.data?.url ?? '';
@@ -4636,11 +4769,12 @@ export async function loginByPwd(username: string, password: string,
       token: null, riskUrl: '',
       gt: queryParam(captureUrl, 'gee_gt'),
       challenge: queryParam(captureUrl, 'gee_challenge'),
-      recaptchaToken: queryParam(captureUrl, 'recaptcha_token')
+      recaptchaToken: queryParam(captureUrl, 'recaptcha_token'),
+      recaptchaType: queryParam(captureUrl, 'recaptcha_type')
     };
   }
   return { status: -1, message: resp.message ?? '登录失败', token: null,
-    riskUrl: '', gt: '', challenge: '', recaptchaToken: '' };
+    riskUrl: '', gt: '', challenge: '', recaptchaToken: '', recaptchaType: '' };
 }
 
 /**
@@ -4658,6 +4792,20 @@ export async function loginByPwd(username: string, password: string,
 export async function sendAppSmsCode(tel: string, cid: number,
   proof: GeetestProof | null, recaptchaToken: string,
   domain: string = LOGIN_DOMAIN_HD): Promise<AppSmsSendResult> {
+  try {
+    return await sendAppSmsCodeOnDomain(tel, cid, proof, recaptchaToken, domain);
+  } catch (e) {
+    if (e instanceof BiliApiError && e.code === 86104) {
+      const alt: string = domain === LOGIN_DOMAIN_ANDROID ? LOGIN_DOMAIN_HD : LOGIN_DOMAIN_ANDROID;
+      return await sendAppSmsCodeOnDomain(tel, cid, proof, recaptchaToken, alt);
+    }
+    throw e;
+  }
+}
+
+async function sendAppSmsCodeOnDomain(tel: string, cid: number,
+  proof: GeetestProof | null, recaptchaToken: string,
+  domain: string): Promise<AppSmsSendResult> {
   const path: string = '/x/passport-login/sms/send';
   const buvid: string = getBuvid3();
   const timestamp: number = Date.now();
@@ -4677,25 +4825,33 @@ export async function sendAppSmsCode(tel: string, cid: number,
     'tel': tel
   };
   if (proof !== null) {
-    params['gee_challenge'] = proof.challenge;
-    params['gee_seccode'] = proof.seccode;
-    params['gee_validate'] = proof.validate;
+    if (proof.lotNumber !== undefined && proof.lotNumber.length > 0) {
+      params['lot_number'] = proof.lotNumber;
+      params['captcha_output'] = proof.captchaOutput ?? '';
+      params['pass_token'] = proof.passToken ?? '';
+      params['gen_time'] = proof.genTime ?? '';
+    } else {
+      params['gee_challenge'] = proof.challenge;
+      params['gee_seccode'] = proof.seccode;
+      params['gee_validate'] = proof.validate;
+    }
   }
   if (recaptchaToken.length > 0) {
     params['recaptcha_token'] = recaptchaToken;
   }
-  const resp: AppSmsSendEnvelope = await HttpUtil.requestJson<AppSmsSendEnvelope>(
-    `${BILI_PASSPORT}${path}?${appSignQueryForDomain(params, domain)}`, appLoginOptions(domain));
+  const resp: AppSmsSendEnvelope = await postSignedPassport<AppSmsSendEnvelope>(path, params, domain);
   const recaptchaUrl: string = resp.data?.recaptcha_url ?? '';
   if (resp.code === 0 && recaptchaUrl.length === 0) {
     return { captchaKey: resp.data?.captcha_key ?? '', needGeetest: false,
-      gt: '', challenge: '', recaptchaToken: '' };
+      gt: '', challenge: '', recaptchaToken: '', recaptchaType: '', domain: domain };
   }
   if (resp.code === 0 || resp.code === -105) {
     return { captchaKey: '', needGeetest: true,
       gt: queryParam(recaptchaUrl, 'gee_gt'),
       challenge: queryParam(recaptchaUrl, 'gee_challenge'),
-      recaptchaToken: queryParam(recaptchaUrl, 'recaptcha_token') };
+      recaptchaToken: queryParam(recaptchaUrl, 'recaptcha_token'),
+      recaptchaType: queryParam(recaptchaUrl, 'recaptcha_type'),
+      domain: domain };
   }
   throw new BiliApiError(resp.code, resp.message ?? '发送验证码失败', path);
 }
@@ -4737,8 +4893,7 @@ export async function loginByAppSms(tel: string, cid: number, code: string,
     'statistics': loginStatisticsForDomain(domain),
     'tel': tel
   };
-  const resp: TvPollEnvelope = await HttpUtil.requestJson<TvPollEnvelope>(
-    `${BILI_PASSPORT}${path}?${appSignQueryForDomain(params, domain)}`, appLoginOptions(domain));
+  const resp: TvPollEnvelope = await postSignedPassport<TvPollEnvelope>(path, params, domain);
   if (resp.code !== 0) {
     throw new BiliApiError(resp.code, resp.message ?? '登录失败', path);
   }
@@ -4747,6 +4902,137 @@ export async function loginByAppSms(tel: string, cid: number, code: string,
     throw new BiliApiError(resp.code, '接口未返回身份信息，请尝试其它登录方式', path);
   }
   return token;
+}
+
+/**
+ * 网页版短信发送人机参数（GET /x/passport-login/captcha?source=main_web）。
+ * App 端短信接口被 86104 风控拦截时的备用通道：改走官网 Web 登录链路。
+ */
+export async function fetchWebSmsCaptcha(): Promise<WebSmsCaptcha> {
+  const path: string = '/x/passport-login/captcha?source=main_web';
+  const resp: WebCaptchaEnvelope = await HttpUtil.requestJson<WebCaptchaEnvelope>(
+    `${BILI_PASSPORT}${path}`, {
+      headers: { 'User-Agent': BILI_APP_UA },
+      skipLoginCookie: true,
+      skipReferer: true
+    });
+  if (resp.code !== 0) {
+    throw new BiliApiError(resp.code, resp.message ?? '获取网页验证码参数失败', path);
+  }
+  const gt: string = resp.data?.geetest?.gt ?? '';
+  const challenge: string = resp.data?.geetest?.challenge ?? '';
+  const token: string = resp.data?.token ?? '';
+  if (gt.length === 0 || challenge.length === 0 || token.length === 0) {
+    throw new BiliApiError(resp.code, '获取网页验证码参数失败', path);
+  }
+  return {
+    gt: gt,
+    challenge: challenge,
+    recaptchaToken: token,
+    recaptchaType: resp.data?.recaptcha_type ?? 'geetest'
+  };
+}
+
+/** 网页版发送短信验证码（POST /x/passport-login/web/sms/send，表单体） */
+export async function sendWebSmsCode(tel: string, cid: number,
+  proof: GeetestProof, recaptchaToken: string): Promise<string> {
+  const path: string = '/x/passport-login/web/sms/send';
+  const form: Record<string, string> = {
+    'cid': String(cid),
+    'tel': tel,
+    'source': 'main-fe-header',
+    'token': recaptchaToken
+  };
+  if (proof.lotNumber !== undefined && proof.lotNumber.length > 0) {
+    form['lot_number'] = proof.lotNumber;
+    form['captcha_output'] = proof.captchaOutput ?? '';
+    form['pass_token'] = proof.passToken ?? '';
+    form['gen_time'] = proof.genTime ?? '';
+  } else {
+    form['challenge'] = proof.challenge;
+    form['validate'] = proof.validate;
+    form['seccode'] = proof.seccode;
+  }
+  const parts: string[] = [];
+  const keys: string[] = Object.keys(form);
+  for (let i = 0; i < keys.length; i++) {
+    parts.push(`${encodeURIComponent(keys[i])}=${encodeURIComponent(form[keys[i]])}`);
+  }
+  const headers: Record<string, string> = {
+    'User-Agent': BILI_APP_UA,
+    'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+    'Referer': 'https://passport.bilibili.com/login'
+  };
+  const resp: WebSmsEnvelope = await HttpUtil.requestJson<WebSmsEnvelope>(
+    `${BILI_PASSPORT}${path}`, {
+      method: http.RequestMethod.POST,
+      headers: headers,
+      body: parts.join('&'),
+      skipLoginCookie: true,
+      skipReferer: true
+    });
+  if (resp.code !== 0) {
+    throw new BiliApiError(resp.code, resp.message ?? '发送验证码失败', path);
+  }
+  return resp.data?.captcha_key ?? '';
+}
+
+/** 网页版短信验证码登录（POST /x/passport-login/web/login/sms，Cookie 走 Set-Cookie） */
+export async function loginByWebSms(tel: string, cid: number, code: string,
+  captchaKey: string): Promise<WebSmsLoginResult> {
+  const path: string = '/x/passport-login/web/login/sms';
+  const form: Record<string, string> = {
+    'cid': String(cid),
+    'tel': tel,
+    'code': code,
+    'source': 'main-fe-header',
+    'keep': '0',
+    'captcha_key': captchaKey,
+    'go_url': 'https://www.bilibili.com/'
+  };
+  const parts: string[] = [];
+  const keys: string[] = Object.keys(form);
+  for (let i = 0; i < keys.length; i++) {
+    parts.push(`${encodeURIComponent(keys[i])}=${encodeURIComponent(form[keys[i]])}`);
+  }
+  const headers: Record<string, string> = {
+    'User-Agent': BILI_APP_UA,
+    'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+    'Referer': 'https://passport.bilibili.com/login'
+  };
+  const raw: HttpTextResult = await HttpUtil.requestTextWithCookies(
+    `${BILI_PASSPORT}${path}`, {
+      method: http.RequestMethod.POST,
+      headers: headers,
+      body: parts.join('&'),
+      skipLoginCookie: true,
+      skipReferer: true
+    });
+  const resp: WebSmsLoginEnvelope = JSON.parse(raw.text) as WebSmsLoginEnvelope;
+  if (resp.code !== 0) {
+    throw new BiliApiError(resp.code, resp.message ?? '登录失败', path);
+  }
+  const dataStatus: number = resp.data?.status ?? 0;
+  if (dataStatus !== 0) {
+    throw new BiliApiError(resp.code, resp.data?.message ?? resp.message ?? '登录失败', path);
+  }
+  let cookies: string = raw.responseCookies;
+  const followUrl: string = resp.data?.url ?? '';
+  if (followUrl.length > 0 && !HttpUtil.cookieHasKey(cookies, 'SESSDATA')) {
+    try {
+      const cross: HttpTextResult = await HttpUtil.requestTextWithCookies(followUrl, {
+        headers: { 'User-Agent': BILI_APP_UA },
+        skipCookie: true,
+        skipReferer: true
+      });
+      if (cross.responseCookies.length > 0) {
+        cookies = cookies.length > 0 ? `${cross.responseCookies}; ${cookies}` : cross.responseCookies;
+      }
+    } catch (e) {
+      console.warn(`web sms crossDomain fallback failed: ${e instanceof Error ? e.message : JSON.stringify(e)}`);
+    }
+  }
+  return { responseCookies: cookies, refreshToken: resp.data?.refresh_token ?? '' };
 }
 
 /** 安心中心：账号信息（GET /x/safecenter/user/info，打码手机号 / 是否支持手机验证） */
@@ -4780,7 +5066,8 @@ export async function fetchSafeCenterPreCapture(): Promise<SafeCenterCapture> {
   return {
     gt: resp.data?.gee_gt ?? '',
     challenge: resp.data?.gee_challenge ?? '',
-    recaptchaToken: resp.data?.recaptcha_token ?? ''
+    recaptchaToken: resp.data?.recaptcha_token ?? '',
+    recaptchaType: resp.data?.recaptcha_type ?? ''
   };
 }
 
@@ -4796,20 +5083,20 @@ export async function sendSafeCenterSms(tmpCode: string, proof: GeetestProof,
     'disable_rcmd': '0',
     'sms_type': 'loginTelCheck',
     'tmp_code': tmpCode,
-    'gee_challenge': proof.challenge,
-    'gee_seccode': proof.seccode,
-    'gee_validate': proof.validate,
     'recaptcha_token': recaptchaToken
   };
-  const headers: Record<string, string> = buildAppLoginHeaders();
-  headers['Content-Type'] = 'application/x-www-form-urlencoded';
-  headers['Referer'] = refererUrl;
-  const resp: CaptchaKeyEnvelope = await HttpUtil.requestJson<CaptchaKeyEnvelope>(
-    `${BILI_PASSPORT}${path}?${appSignQuery(params)}`, {
-      method: http.RequestMethod.POST,
-      headers: headers,
-      skipCookie: true
-    });
+  if (proof.lotNumber !== undefined && proof.lotNumber.length > 0) {
+    params['gee_lot_number'] = proof.lotNumber;
+    params['gee_captcha_output'] = proof.captchaOutput ?? '';
+    params['gee_pass_token'] = proof.passToken ?? '';
+    params['gee_gen_time'] = proof.genTime ?? '';
+  } else {
+    params['gee_challenge'] = proof.challenge;
+    params['gee_seccode'] = proof.seccode;
+    params['gee_validate'] = proof.validate;
+  }
+  const resp: CaptchaKeyEnvelope = await postSignedPassport<CaptchaKeyEnvelope>(
+    path, params, LOGIN_DOMAIN_HD, { 'Referer': refererUrl });
   if (resp.code !== 0) {
     throw new BiliApiError(resp.code, resp.message ?? '发送短信验证码失败', path);
   }
@@ -4831,15 +5118,8 @@ export async function verifySafeCenterSms(tmpCode: string, code: string,
     'source': source,
     'captcha_key': captchaKey
   };
-  const headers: Record<string, string> = buildAppLoginHeaders();
-  headers['Content-Type'] = 'application/x-www-form-urlencoded';
-  headers['Referer'] = refererUrl;
-  const resp: SmsVerifyEnvelope = await HttpUtil.requestJson<SmsVerifyEnvelope>(
-    `${BILI_PASSPORT}${path}?${appSignQuery(params)}`, {
-      method: http.RequestMethod.POST,
-      headers: headers,
-      skipCookie: true
-    });
+  const resp: SmsVerifyEnvelope = await postSignedPassport<SmsVerifyEnvelope>(
+    path, params, LOGIN_DOMAIN_HD, { 'Referer': refererUrl });
   if (resp.code !== 0) {
     throw new BiliApiError(resp.code, resp.message ?? '验证短信验证码失败', path);
   }
@@ -4860,8 +5140,7 @@ export async function fetchOauth2Token(oauthCode: string): Promise<TvTokenResult
     'mobi_app': 'android_hd',
     'platform': 'android'
   };
-  const resp: TvPollEnvelope = await HttpUtil.requestJson<TvPollEnvelope>(
-    `${BILI_PASSPORT}${path}?${appSignQuery(params)}`, appLoginOptions());
+  const resp: TvPollEnvelope = await postSignedPassport<TvPollEnvelope>(path, params);
   if (resp.code !== 0) {
     throw new BiliApiError(resp.code, resp.message ?? '登录失败', path);
   }
@@ -5276,6 +5555,155 @@ export function buildLiveRoomTrack(room: LiveRoomInfo): Track {
     duration: 0,
     isLive: true,
     roomId: room.roomId
+  });
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// 音频区（B 站独立音频投稿，m.bilibili.com/audio/au{id}）
+// ═══════════════════════════════════════════════════════════════════════
+// 音频区与「视频稿件取音轨」是两套完全独立的体系：作品（au{id}）不挂在
+// bvid/aid/cid 上，取流走主站 www 域的 music-service-c 接口（实测匿名可用，
+// 登录 Cookie 透传由 HttpUtil 自动完成）。直链约 3 小时时效（timeout=10800），
+// 与直播同款「绝不缓存、每次播放实时解析」的约定。
+
+/** 音频区作品信息（song/info 只取构建 Track 需要的字段） */
+export interface AudioAreaSongInfo {
+  /** 作品 id（au 链接里的数字部分） */
+  sid: number;
+  /** UP 主 mid */
+  uid: number;
+  /** UP 主昵称 */
+  uname: string;
+  /** 标题 */
+  title: string;
+  /** 封面（可能是 http，构建 Track 时转 https） */
+  cover: string;
+  /** 时长（秒，实测 song/info 的 duration 直接以秒下发） */
+  duration: number;
+  /** 发布时间（unix 秒） */
+  passtime: number;
+  /** 播放数 */
+  playCount: number;
+}
+
+/** song/info 响应原样模型（字段名与 B 站接口一致，下划线风格） */
+interface AudioAreaSongInfoRaw {
+  code: number;
+  message: string;
+  data?: {
+    id: number;
+    uid: number;
+    uname?: string;
+    title?: string;
+    cover?: string;
+    duration?: number;
+    passtime?: number;
+    statistic?: { play?: number };
+  };
+}
+
+/**
+ * 取音频区作品信息。
+ *
+ * 端点：`www.bilibili.com/audio/music-service-c/web/song/info?sid={auid}`
+ * （匿名可用；未登录时 vipInfo 等字段缺省，此处不消费）。
+ *
+ * @param auid 作品 id（au 链接里的数字部分，不含 au 前缀）
+ * @throws BiliApiError 作品不存在（code!=0，如已删除的 au 链接）
+ */
+export async function fetchAudioAreaSongInfo(auid: string): Promise<AudioAreaSongInfo> {
+  const path: string = '/audio/music-service-c/web/song/info';
+  const url: string = `${BILI_WWW}${path}?sid=${encodeURIComponent(auid)}`;
+  const resp: AudioAreaSongInfoRaw = await HttpUtil.requestJson<AudioAreaSongInfoRaw>(url);
+  if (resp.code !== 0 || resp.data === undefined) {
+    throw new BiliApiError(resp.code, resp.message.length > 0 ? resp.message : '音频区作品不存在', path);
+  }
+  const d = resp.data;
+  return {
+    sid: d.id,
+    uid: d.uid,
+    uname: d.uname ?? '',
+    title: d.title ?? '',
+    cover: d.cover ?? '',
+    duration: d.duration ?? 0,
+    passtime: d.passtime ?? 0,
+    playCount: d.statistic?.play ?? 0
+  };
+}
+
+/** 音频区播放直链解析产物 */
+export interface AudioAreaPlayUrls {
+  /** 直链列表：首条为主链，其余为备用（与 Track.audioUrl / audioBackupUrls 对应） */
+  urls: string[];
+  /** MIME 类型：type=1 → m4a（audio/mp4）；type=2 → flac（audio/flac） */
+  mimeType: string;
+}
+
+/** web/url 响应原样模型 */
+interface AudioAreaPlayUrlRaw {
+  code: number;
+  message: string;
+  data?: {
+    /** 1=m4a 2=flac */
+    type?: number;
+    cdns?: string[];
+  };
+}
+
+/**
+ * 解析音频区作品播放直链。
+ *
+ * 端点：`www.bilibili.com/audio/music-service-c/web/url?sid={auid}&privilege=2&quality={q}&platform=web`
+ * quality：2=192K 高品质（默认）→ 失败降 1=128K 标准。直链约 3 小时时效，
+ * 调用方每次播放实时解析，绝不缓存、绝不落盘（与直播流同款约定）。
+ *
+ * @throws BiliApiError 未登录被拒 / 作品不存在 / 无可用直链
+ */
+export async function fetchAudioAreaPlayUrls(auid: string): Promise<AudioAreaPlayUrls> {
+  const path: string = '/audio/music-service-c/web/url';
+  const qualities: number[] = [2, 1];
+  let lastError: BiliApiError = new BiliApiError(-1, '音频区播放地址获取失败', path);
+  for (let i = 0; i < qualities.length; i++) {
+    const url: string = `${BILI_WWW}${path}?sid=${encodeURIComponent(auid)}` +
+      `&privilege=2&quality=${qualities[i]}&platform=web`;
+    const resp: AudioAreaPlayUrlRaw = await HttpUtil.requestJson<AudioAreaPlayUrlRaw>(url);
+    if (resp.code === 0 && resp.data !== undefined) {
+      const rawCdns: string[] = resp.data.cdns ?? [];
+      const urls: string[] = [];
+      for (let j = 0; j < rawCdns.length; j++) {
+        if (typeof rawCdns[j] === 'string' && rawCdns[j].length > 0) {
+          urls.push(rawCdns[j]);
+        }
+      }
+      if (urls.length > 0) {
+        const mimeType: string = resp.data.type === 2 ? 'audio/flac' : 'audio/mp4';
+        return { urls: urls, mimeType: mimeType };
+      }
+      lastError = new BiliApiError(2, '音频区无可用播放地址', path);
+      continue;
+    }
+    lastError = new BiliApiError(resp.code,
+      resp.message.length > 0 ? resp.message : '音频区播放地址获取失败', path);
+  }
+  throw lastError;
+}
+
+/**
+ * 音频区作品 → isAudioArea Track（audioUrl 留空：播放内核 loadAndPlay 的
+ * 音频区分支会按 auId 实时取流，与「直链绝不缓存」约定一致）。
+ */
+export function buildAudioAreaTrack(info: AudioAreaSongInfo): Track {
+  return buildTrack({
+    id: `au-${info.sid}`,
+    title: info.title.length > 0 ? info.title : `音频 ${info.sid}`,
+    artist: info.uname.length > 0 ? info.uname : 'B 站音频',
+    coverUrl: toHttpsUrl(info.cover),
+    duration: info.duration,
+    upMid: info.uid > 0 ? String(info.uid) : '',
+    playCount: info.playCount,
+    pubdate: info.passtime,
+    isAudioArea: true,
+    auId: String(info.sid)
   });
 }
 

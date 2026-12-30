@@ -34,16 +34,9 @@ import {
   ButtonMaterialModifier,
   makeButtonMaterialModifier
 } from '../utils/HeaderBarMaterial';
-import {
-  STORE_LIBRARY_REV,
-  STORE_LOGIN_REV,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE,
-  STORE_THEME_ON
-} from '../common/Constants';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { SignalsState } from '../common/state/SignalsState';
 import {
   PairOf,
   PairDataSource,
@@ -69,56 +62,83 @@ const RETRY_COOLDOWN_MS: number = 4000;
  */
 const FOLLOWS_COUNT_ROW_HEIGHT: number = 28;
 
-@Component
+@ComponentV2
 export struct FollowsPage {
-  @State ups: FollowedUp[] = [];
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  @Local ups: FollowedUp[] = [];
   /** 首屏加载中（骨架屏） */
-  @State loading: boolean = false;
+  @Local loading: boolean = false;
   /** 翻页加载中（列表底部「加载中…」） */
-  @State loadingMore: boolean = false;
-  @State page: number = 1;
-  @State hasMore: boolean = true;
+  @Local loadingMore: boolean = false;
+  @Local page: number = 1;
+  @Local hasMore: boolean = true;
   /** 关注总数（「共 N 人」+ 判断还有没有下一页） */
-  @State total: number = 0;
+  @Local total: number = 0;
   /** 首屏是否失败（空态区分「没关注」与「拉不到」） */
-  @State loadFailed: boolean = false;
+  @Local loadFailed: boolean = false;
   /** 失败原因（人话，含 code：该等风控过去还是该换网络，把 code 给用户看才知道） */
-  @State failReason: string = '';
+  @Local failReason: string = '';
   /** 未登录：渲染登录引导空态（不发请求） */
-  @State needLogin: boolean = false;
+  @Local needLogin: boolean = false;
   /** 重试冷却中：按钮禁用（真正的门在 retryLocked 成员，状态只是给用户看的） */
-  @State retryCooling: boolean = false;
+  @Local retryCooling: boolean = false;
   private retryLocked: boolean = false;
   private retryTimer: number = -1;
 
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  signals: SignalsState = SignalsState.instance();
+
   /**
    * 登录态版本号：从本页「去登录」登录成功 / 退出登录时 LoginStore 会递增它，
-   * @Watch 里重新查登录态并按需加载 —— aboutToAppear 只触发一次，不订阅的话
+   * @SyncMonitor 里重新查登录态并按需加载 —— aboutToAppear 只触发一次，不订阅的话
    * 「登录成功返回本页」会一直停在登录引导空态。
    */
-  @StorageProp(STORE_LOGIN_REV) @Watch('onLoginRevChanged') loginRev: number = 0;
+  @Computed get loginRev(): number {
+    return this.signals.loginRev;
+  }
   /**
    * 媒体库版本号：在 UpSpacePage 里完成订阅 / 拉新后本地歌单变化会递增它。
-   * 订阅状态只影响行上的「已订阅」徽标（纯本地查询），@Watch 里重灌同一份
+   * 订阅状态只影响行上的「已订阅」徽标（纯本地查询），@SyncMonitor 里重灌同一份
    * 列表强制 LazyForEach 重建可见行即可，不必重新请求网络。
    */
-  @StorageLink(STORE_LIBRARY_REV) @Watch('onLibraryChanged') libraryRev: number = 0;
+  @Computed get libraryRev(): number {
+    return this.signals.libraryRev;
+  }
   /** 状态栏高度（vp）：自绘顶栏由本页自己顶下来 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：列表末尾要自己让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
 
   /** 主题色运行时值：操作按钮与登录引导跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+  @Computed get themeOn(): string {
+    return this.theme.themeOn;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时条目两列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /** 横屏宽屏（窗口 ≥600vp 的横屏）时条目两列显示；竖屏 / 窄窗口单列不变 */
   private isTwoCol(): boolean {
+    if (this.embedded) {
+      return false;
+    }
     return TwoColumnLayout.isActive(this.currentBreakpoint, this.isLandscape);
   }
 
@@ -128,6 +148,9 @@ export struct FollowsPage {
    * 顶部占位条目（下载页同款）与空态 padding 直接绑定该值。
    */
   private barTotalHeight(): number {
+    if (this.embedded) {
+      return 0;
+    }
     return this.safeTop + NAV_TITLE_BAR_HEIGHT
       + (this.total > 0 ? FOLLOWS_COUNT_ROW_HEIGHT : 0);
   }
@@ -158,7 +181,7 @@ export struct FollowsPage {
   /** 「去登录 / 重试」按钮沉浸光感材质修饰器：26+ 生效，低版本 no-op 显实色兜底 */
   private buttonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
   /** 子页转场横移量：常驻 '0%'，转场代理按 push/pop 临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，
@@ -320,7 +343,9 @@ export struct FollowsPage {
     this.loadFirst(user.mid);
   }
 
-  private onLoginRevChanged(): void {
+  /** 登录态版本号变化（@SyncMonitor 入口，V2）：StoreSync 镜像 AppStorage 后同步分发 */
+  @SyncMonitor('loginRev')
+  onLoginRevChanged(m: IMonitor): void {
     const user: LoginUser | null = getLoginUser();
     if (user === null) {
       // 退出登录：清数据回登录引导态（防止残留上一账号的关注列表）
@@ -342,7 +367,9 @@ export struct FollowsPage {
     }
   }
 
-  private onLibraryChanged(): void {
+  /** 媒体库版本号变化（@SyncMonitor 入口，V2）：订阅徽标重灌 */
+  @SyncMonitor('libraryRev')
+  onLibraryChanged(m: IMonitor): void {
     // 订阅状态（本地歌单）变化 → 只有「已订阅」徽标会变；重灌同列表强制行重建
     if (this.ups.length > 0) {
       this.upSource.reload(this.ups);
@@ -500,7 +527,15 @@ export struct FollowsPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
         // 内容层：四态互斥（登录引导 / 骨架屏 / 失败态 / 列表或空态）
         Column() {
@@ -692,16 +727,26 @@ export struct FollowsPage {
         // 扩展进底部安全区（不做底部避让，沉浸到底）
         // 大屏适配：内容列收窄居中（折叠屏展开 600vp / 平板 720vp）；
         // 横屏宽屏两列时上限放宽到 840（CONTENT_MAX_WIDTH_TWOCOL），竖屏维持原值
-        .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+        .constraintSize({ maxWidth: this.embedded ? 10000 : TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
 
         // 顶栏渐变模糊层：盖内容列之上（z 序低于 HDS
         // titleBar，计数行属标题栏 bottomBuilder、随整栏一起盖），进度由列表
         // onDidScroll/onScrollStop 经 topBlurUpdater 命令式驱动。
-        TopGradientBlurOverlay({
-          barHeightVp: this.barTotalHeight(),
-          updater: this.topBlurUpdater
-        })
+        if (!this.embedded) {
+          TopGradientBlurOverlay({
+            barHeightVp: this.barTotalHeight(),
+            updater: this.topBlurUpdater
+          })
+        }
       }
+      .width('100%')
+      .height('100%')
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏（真机结论见 AboutPage 注释）：
     // avoidLayoutSafeArea 挡状态栏重叠；enableComponentSafeArea 会杀材质，禁用。

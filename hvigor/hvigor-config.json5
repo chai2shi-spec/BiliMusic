@@ -6,5 +6,8 @@
   "debugging": {},
   "nodeOptions": {
     "maxOldSpaceSize": 4096
+  },
+  "properties": {
+    "ohos.pack.compressLevel": "ultimate"
   }
 }

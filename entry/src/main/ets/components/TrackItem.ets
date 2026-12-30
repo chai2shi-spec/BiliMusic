@@ -25,16 +25,29 @@
  */
 
 import { Chip, ChipSize } from '@kit.ArkUI';
-import { Track, buildTrack } from '../model/MusicModels';
-import { toThumbUrl, formatDurationText } from '../utils/TextUtil';
+import { Track, buildTrack, ITEM_DISPLAY_WIDE } from '../model/MusicModels';
+import { toThumbUrl, toDynThumbUrl, formatDurationText, formatPlayCount } from '../utils/TextUtil';
 import { CoverImage } from './CoverImage';
-import {
-  STORE_CURRENT_TRACK,
-  STORE_THEME_DEEP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE
-} from '../common/Constants';
+import { ThemeState } from '../common/state/ThemeState';
+import { PlayerState } from '../common/state/PlayerState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
 import { MaterialCompat } from '../utils/MaterialCompat';
+import {
+  ITEM_WIDE_CARD_RADIUS,
+  ITEM_WIDE_COVER_W,
+  ITEM_WIDE_COVER_H,
+  ITEM_WIDE_COVER_REQ_W,
+  ITEM_WIDE_COVER_REQ_H,
+  ITEM_WIDE_CARD_PAD_H,
+  ITEM_WIDE_CARD_EDGE,
+  ITEM_WIDE_CARD_GAP,
+  ITEM_WIDE_CARD_BORDER_WIDTH,
+  ITEM_WIDE_CARD_SHADOW_RADIUS,
+  ITEM_WIDE_CARD_SHADOW_OFFSET_Y,
+  ITEM_WIDE_BADGE_MARGIN,
+  ITEM_WIDE_INFO_LEFT,
+  ITEM_WIDE_CARD_MIN_H
+} from '../common/constants/ItemWideCardTokens';
 import {
   PRESS_SCALE,
   PRESS_ANIM_MS,
@@ -127,33 +140,35 @@ class TrackEntranceQueue {
 }
 
 /**
- * @Reusable：列表页 LazyForEach 启用节点复用 —— 滚动时滑出的行进复用池、
+ * @ReusableV2：列表页 LazyForEach 启用节点复用 —— 滚动时滑出的行进复用池、
  * 滑入的行直接换数据，省掉整棵子树销毁重建。
- * 复用安全性：所有外部数据经 @Prop 进来（复用时框架重赋值即刷新），
+ * 复用安全性：所有外部数据经 @Param 进来（复用时框架重赋值即刷新），
  * 入场动画只在 aboutToAppear 预置；复用节点绕过 aboutToAppear 整行直出
  * （错峰只播一次的语义由 aboutToReuse 复位保证，含排队中途回收的节点
  * 复用后不渲染成空白行），且直出时冲刷首屏错峰排队
  * （见 TrackEntranceQueue 注释）；按压缩放是瞬时交互态、复用残留会被下一次触摸覆盖。
  */
-@Reusable
-@Component
+@ReusableV2
+@ComponentV2
 export struct TrackItem {
-  @Prop track: Track = buildTrack({});
-  @Prop showCover: boolean = true;
-  @Prop showIndex: number = -1;
-  /** 主题色运行时值：「正在播放」徽标的浅底与深字跟随切色刷新 */
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  /** 当前播放曲目（AppStorage 订阅）：正在播放的条目整行高亮 + 标题主题色，切歌自动跟随 */
-  @StorageProp(STORE_CURRENT_TRACK) currentTrack: Track | null = null;
-  /** 主题色运行时值：正在播放条目的高亮底色与标题颜色跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  onPlay: (track: Track) => void = (): void => {};
+  @Param track: Track = buildTrack({});
+  @Param showCover: boolean = true;
+  @Param showIndex: number = -1;
+  /** 主题深色（选中勾选、已下载徽标字色）与浅底（徽标底色）：跟随切色刷新（V2 域类订阅） */
+  theme: ThemeState = ThemeState.instance();
+  /** 当前播放曲目（V2 域类订阅）：正在播放的条目整行高亮 + 标题主题色，切歌自动跟随 */
+  player: PlayerState = PlayerState.instance();
+  /** UI 设置（V2 域类订阅）：条目展示样式切换时即时重渲染（长条 / 16:9长条） */
+  uiSettings: UiSettingsState = UiSettingsState.instance();
+  /** 双列/多列槽位内联：true 时 16:9 卡片左右页边距归零，由所在行统一提供 */
+  @Param inlineCard: boolean = false;
+  /** 整行点击回调（播放），由父页面提供 */
+  @Param onPlay: (track: Track) => void = (_track: Track): void => {};
   /**
    * 「⋯」的标准菜单项：bindMenu 的 MenuElement 数组由父页面提供，
    * 点「⋯」弹出系统标准菜单。
    */
-  moreMenuItems: (track: Track) => MenuElement[] = (_track: Track): MenuElement[] => [];
+  @Param moreMenuItems: (track: Track) => MenuElement[] = (_track: Track): MenuElement[] => [];
 
   /**
    * 按压缩放（独立动画状态，本条目独占）：按下 0.9，抬起/取消回 1.0。
@@ -167,7 +182,9 @@ export struct TrackItem {
    * - **零额外层级**：scale 直接挂在根 Row 上，不引入包装容器，保持原布局。
    * - 属性动画无循环无定时器，组件销毁无需清理（无内存泄漏风险）。
    */
-  @State pressScale: number = 1;
+  @Local pressScale: number = 1;
+  /** PC 右键菜单开关：右键条目弹出与「⋯」相同的标准菜单（bindMenu isShow 受控） */
+  @Local contextMenuOpen: boolean = false;
 
   /**
    * 入场错峰（可选）：父列表把它在 ForEach 里的**下标**传进来，条目统一
@@ -177,35 +194,35 @@ export struct TrackItem {
    * 不存在动画条目与直出条目之间的可见断层。
    * 默认 -1 = 不启用（未传下标的页面行为完全不变）。
    */
-  @Prop entranceIndex: number = -1;
+  @Param entranceIndex: number = -1;
   /**
    * 已下载徽标：true = 副行行尾显示「已下载」小字。
    * 默认 false —— 本组件被搜索 / 最近播放 / UP 主页 / 歌单详情四页共用，
    * 只有歌单详情（订阅了下载快照）会传 true，其余页面零改动零影响。
    * 与下载页「正在播放」徽标同一套视觉（11 号 brand_deep 小字），保持全局一致。
    */
-  @Prop downloaded: boolean = false;
+  @Param downloaded: boolean = false;
   /**
    * 「上次听到 x:xx」（可选，位置记忆）：最近播放页传入的续播位置
    * 提示，空串整块不渲染。显示条件（≥ RESUME_MIN_SEC 且距结尾 ≥
    * RESUME_TAIL_SEC）由调用方判定，本组件只负责展示 ——
    * 搜索 / 歌单 / 下载 / UP 主页等共用页面不传该参，零改动零影响。
    */
-  @Prop heardText: string = '';
+  @Param heardText: string = '';
   /**
    * 多选模式开关（可选）：true = 点条目切换选中而非播放、隐藏「⋯」、
    * 左侧勾选槽位展开。默认 false —— 共用页面（搜索 / 最近播放）
    * 不传时槽位宽 0 且路由不变，布局与交互零改动零影响。
    */
-  @Prop selecting: boolean = false;
+  @Param selecting: boolean = false;
   /** 本条目是否选中：父页面 selectedIds 驱动，勾选框只读回显（装饰性） */
-  @Prop selected: boolean = false;
+  @Param selected: boolean = false;
   /** 选择模式下点条目 / 点勾选槽位的切换回调 */
-  onToggleSelect: (track: Track) => void = (_track: Track): void => {};
+  @Param onToggleSelect: (track: Track) => void = (_track: Track): void => {};
   /** 入场位移（vp）：10 → 0；所有参与入场的条目在挂载时被置为起始值 */
-  @State enterOffsetY: number = 0;
+  @Local enterOffsetY: number = 0;
   /** 入场透明度：0 → 1 */
-  @State enterOpacity: number = 1;
+  @Local enterOpacity: number = 1;
   /** 错峰只播一次：@Prop 下标变化（增删条目导致索引位移）不重播 */
   private entranceDone: boolean = false;
   /** 是否属于首屏批次（窗内创建）：true = 按下标错峰；false = 窗外懒建，0 延迟速入 */
@@ -258,6 +275,7 @@ export struct TrackItem {
     this.entranceDone = true;
     this.enterOffsetY = 0;
     this.enterOpacity = 1;
+    this.contextMenuOpen = false;
   }
 
   aboutToDisappear(): void {
@@ -283,15 +301,33 @@ export struct TrackItem {
 
   /** 本条目是否正在播放：id 精确匹配（QueueSheet / DownloadsPage 同一语义，多 P 条目 id 唯一） */
   private isPlayingTrack(): boolean {
-    const cur: Track | null = this.currentTrack;
+    const cur: Track | null = this.player.currentTrack;
     return cur !== null && cur.id === this.track.id;
+  }
+
+  /** 是否 16:9 长条卡片模式（外观设置「条目展示」= 16:9长条） */
+  @Computed
+  get isWideCard(): boolean {
+    return this.uiSettings.itemDisplayStyle === ITEM_DISPLAY_WIDE;
   }
 
   /** 行背景：正在播放 = 淡主题色高亮；否则透明 */
   private rowBackground(): ResourceColor {
     return this.isPlayingTrack()
-      ? MaterialCompat.withAlpha(this.themePrimary, PLAYING_TINT_ALPHA)
+      ? MaterialCompat.withAlpha(this.theme.themePrimary, PLAYING_TINT_ALPHA)
       : Color.Transparent;
+  }
+
+  /** 16:9 卡片底色：正在播放 = 淡主题色高亮；否则卡片底 bg_card */
+  private wideCardBackground(): ResourceColor {
+    return this.isPlayingTrack()
+      ? MaterialCompat.withAlpha(this.theme.themePrimary, PLAYING_TINT_ALPHA)
+      : $r('app.color.bg_card');
+  }
+
+  /** 播放量文本；返回空串＝无播放量数据，封面角标不渲染 */
+  private playCountText(): string {
+    return formatPlayCount(this.track.playCount);
   }
 
   /**
@@ -353,31 +389,51 @@ export struct TrackItem {
   }
 
   build() {
+    if (this.isWideCard) {
+      this.wideBody()
+    } else {
+      this.listBody()
+    }
+  }
+
+  /**
+   * 多选勾选槽位（可选）：宽 0 ↔ SELECT_SLOT_VP + clip 收展 —— 绝不能用
+   * if 条件挂载（节点增删没有过渡，还会顶动布局）；勾选框叠 translate
+   * 从右侧滑入，clip 保证槽位收拢时内容不外溢（下载页任务行同款）。
+   * 勾选框只读回显 selected、装饰性（hitTestBehavior None）：切换入口是
+   * 整行点击（selecting 态 onClick 路由到 onToggleSelect）。
+   * name 用 track.id 保证组内唯一，group 'upSelect' 与父页面多选组一致。
+   * 长条 / 16:9 宽卡片两个 body 共用本 builder，避免两份动画代码漂移。
+   */
+  @Builder
+  selectSlot() {
     Row() {
-      // 多选勾选槽位（可选）：宽 0 ↔ SELECT_SLOT_VP + clip 收展 —— 绝不能用
-      // if 条件挂载（节点增删没有过渡，还会顶动布局）；勾选框叠 translate
-      // 从右侧滑入，clip 保证槽位收拢时内容不外溢（下载页任务行同款）。
-      // 勾选框只读回显 selected、装饰性（hitTestBehavior None）：切换入口是
-      // 整行点击（selecting 态 onClick 路由到 onToggleSelect）。
-      // name 用 track.id 保证组内唯一，group 'upSelect' 与父页面多选组一致。
-      Row() {
-        Checkbox({ name: this.track.id, group: 'upSelect' })
-          .select(this.selected)
-          .selectedColor(this.themeDeep)
-          .unselectedColor($r('app.color.text_disabled'))
-          .shape(CheckBoxShape.CIRCLE)
-          .width(20)
-          .height(20)
-          .translate({ x: this.selecting ? 0 : SELECT_SLOT_VP })
-          .animation({ duration: SELECT_TOGGLE_MS, curve: Curve.EaseOut })
-          .hitTestBehavior(HitTestMode.None)
-          .accessibilityLevel('no')
-      }
-      .width(this.selecting ? SELECT_SLOT_VP : 0)
-      .height(20)
-      .clip(true)
-      .justifyContent(FlexAlign.Center)
-      .animation({ duration: SELECT_TOGGLE_MS, curve: Curve.EaseOut })
+      Checkbox({ name: this.track.id, group: 'upSelect' })
+        .select(this.selected)
+        .selectedColor(this.theme.themeDeep)
+        .unselectedColor($r('app.color.text_disabled'))
+        .shape(CheckBoxShape.CIRCLE)
+        .width(20)
+        .height(20)
+        .translate({ x: this.selecting ? 0 : SELECT_SLOT_VP })
+        .animation({ duration: SELECT_TOGGLE_MS, curve: Curve.EaseOut })
+        .hitTestBehavior(HitTestMode.None)
+        .accessibilityLevel('no')
+    }
+    .width(this.selecting ? SELECT_SLOT_VP : 0)
+    .height(20)
+    .clip(true)
+    .justifyContent(FlexAlign.Center)
+    .animation({ duration: SELECT_TOGGLE_MS, curve: Curve.EaseOut })
+  }
+
+  /**
+   * 长条模式（外观设置「条目展示」= 长条）：原 64 方形封面行，交互与视觉不变。
+   */
+  @Builder
+  listBody() {
+    Row() {
+      this.selectSlot()
 
       if (this.showCover) {
         // 64vp 显示位按 2x 请求图床缩略图
@@ -402,7 +458,7 @@ export struct TrackItem {
           // 正在播放的条目标题用主题色（配合整行高亮底，一眼定位当前曲）。
           Text(this.track.title)
             .fontSize(16)
-            .fontColor(this.isPlayingTrack() ? this.themePrimary : $r('app.color.text_primary'))
+            .fontColor(this.isPlayingTrack() ? this.theme.themePrimary : $r('app.color.text_primary'))
             .maxLines(2)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
             .lineHeight(21)
@@ -457,11 +513,11 @@ export struct TrackItem {
                 label: {
                   text: '已下载',
                   fontSize: 11,
-                  fontColor: this.themeDeep
+                  fontColor: this.theme.themeDeep
                 },
                 size: ChipSize.SMALL,
                 allowClose: false,
-                backgroundColor: this.themeSurface
+                backgroundColor: this.theme.themeSurface
               })
             }
             .margin({ left: 8 })
@@ -538,6 +594,216 @@ export struct TrackItem {
         return;
       }
       this.onPlay(this.track);
+    })
+    // PC 鼠标：悬停高亮 + 右键弹出与「⋯」相同的标准菜单
+    .hoverEffect(HoverEffect.Highlight)
+    .bindMenu(this.contextMenuOpen, this.moreMenuItems(this.track), {
+      placement: Placement.BottomLeft,
+      onDisappear: (): void => {
+        this.contextMenuOpen = false;
+      }
+    })
+    .onMouse((event?: MouseEvent): void => {
+      if (event !== undefined && event.button === MouseButton.Right
+        && event.action === MouseAction.Press && !this.selecting) {
+        event.stopPropagation();
+        this.contextMenuOpen = true;
+      }
+    })
+  }
+
+  /**
+   * 16:9 长条卡片模式（外观设置「条目展示」= 16:9长条，照搬 PiLink 长条卡片）：
+   * 左侧 188×106 全出血 16:9 封面（左上/左下圆角由卡根 12 圆角 + clip 裁出，
+   * 封面 imgRadius 0），右侧标题两行 + 歌手行 + 元信息行（续播提示 / 发布时间 /
+   * 已下载 Chip / 行尾「⋯」）；封面左下角播放量角标、右下角时长角标。
+   * 卡片 bg_card 底 + 1vp bg_divider 边框 + 12 圆角 + 轻阴影；正在播放时底色换
+   * 淡主题色、标题换主题色。外壳 padding 提供 12 页边距与 4 行距（inlineCard
+   * 时左右归零，由双列/多列父 Row 提供页边距）。
+   * 入场错峰与按压缩放沿用 listBody 的同一套状态与动画口径。
+   */
+  @Builder
+  wideBody() {
+    Column() {
+      Row() {
+        this.selectSlot()
+
+        if (this.showCover) {
+          Stack({ alignContent: Alignment.BottomEnd }) {
+            Stack({ alignContent: Alignment.BottomStart }) {
+              CoverImage({
+                url: toDynThumbUrl(this.track.coverUrl, ITEM_WIDE_COVER_REQ_W, ITEM_WIDE_COVER_REQ_H),
+                imgWidth: ITEM_WIDE_COVER_W,
+                imgHeight: ITEM_WIDE_COVER_H,
+                imgRadius: 0,
+                altText: this.track.title
+              })
+              if (this.playCountText().length > 0) {
+                Text(`${this.playCountText()}播放`)
+                  .fontSize(10)
+                  .fontColor(Color.White)
+                  .backgroundColor('#99000000')
+                  .borderRadius(4)
+                  .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                  .margin(ITEM_WIDE_BADGE_MARGIN)
+                  .maxLines(1)
+              }
+            }
+            if (this.durationText().length > 0) {
+              Text(this.durationText())
+                .fontSize(10)
+                .fontColor(Color.White)
+                .backgroundColor('#99000000')
+                .borderRadius(4)
+                .padding({ left: 5, right: 5, top: 1, bottom: 1 })
+                .margin(ITEM_WIDE_BADGE_MARGIN)
+                .maxLines(1)
+            }
+          }
+        }
+
+        Column() {
+          Row() {
+            Text(this.track.title)
+              .fontSize(14)
+              .fontColor(this.isPlayingTrack() ? this.theme.themePrimary : $r('app.color.text_primary'))
+              .maxLines(2)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .lineHeight(18)
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Top)
+
+          Row() {
+            Text(this.track.artist)
+              .fontSize(13)
+              .fontColor($r('app.color.text_secondary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .lineHeight(17)
+              .layoutWeight(1)
+          }
+          .width('100%')
+          .margin({ top: 4 })
+
+          Row() {
+            if (this.heardText.length > 0) {
+              Text(this.heardText)
+                .fontSize(13)
+                .fontColor($r('app.color.text_tertiary'))
+                .maxLines(1)
+                .lineHeight(17)
+                .margin({ left: this.pubdateText().length > 0 ? 8 : 0 })
+            }
+            if (this.pubdateText().length > 0) {
+              Text(this.pubdateText())
+                .fontSize(13)
+                .fontColor($r('app.color.text_tertiary'))
+                .maxLines(1)
+                .lineHeight(17)
+            }
+            if (this.downloaded) {
+              Row() {
+                Chip({
+                  label: {
+                    text: '已下载',
+                    fontSize: 11,
+                    fontColor: this.theme.themeDeep
+                  },
+                  size: ChipSize.SMALL,
+                  allowClose: false,
+                  backgroundColor: this.theme.themeSurface
+                })
+              }
+              .margin({ left: 8 })
+              .hitTestBehavior(HitTestMode.None)
+            }
+            Blank().layoutWeight(1)
+
+            Row() {
+              SymbolGlyph($r('sys.symbol.more'))
+                .fontSize(20)
+                .fontColor([$r('app.color.text_secondary')])
+            }
+            .width(MORE_HIT)
+            .height(MORE_HIT)
+            .justifyContent(FlexAlign.Center)
+            .visibility(this.selecting ? Visibility.None : Visibility.Visible)
+            .accessibilityText('更多操作')
+            .accessibilityLevel('yes')
+            .bindMenu(this.moreMenuItems(this.track), {
+              placement: Placement.BottomRight
+            })
+          }
+          .width('100%')
+          .margin({ top: 2 })
+          .alignItems(VerticalAlign.Center)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .margin({ left: ITEM_WIDE_INFO_LEFT })
+      }
+      .width('100%')
+      .constraintSize({ minHeight: ITEM_WIDE_CARD_MIN_H })
+      .padding({
+        left: this.showCover ? 0 : ITEM_WIDE_CARD_PAD_H,
+        right: ITEM_WIDE_CARD_PAD_H,
+        top: 0,
+        bottom: 0
+      })
+      .backgroundColor(this.wideCardBackground())
+      .borderRadius(ITEM_WIDE_CARD_RADIUS)
+      .clip(true)
+      .border({ width: ITEM_WIDE_CARD_BORDER_WIDTH, color: $r('app.color.bg_divider') })
+      .shadow({
+        radius: ITEM_WIDE_CARD_SHADOW_RADIUS,
+        color: $r('app.color.shadow_color'),
+        offsetX: 0,
+        offsetY: ITEM_WIDE_CARD_SHADOW_OFFSET_Y
+      })
+      .scale({ x: this.pressScale, y: this.pressScale })
+      .animation({ duration: PRESS_ANIM_MS, curve: Curve.EaseOut })
+      .onTouch((event: TouchEvent): void => {
+        if (event.type === TouchType.Down) {
+          this.pressScale = PRESS_SCALE;
+        } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+          this.pressScale = 1;
+        }
+      })
+      .onClick((): void => {
+        if (this.selecting) {
+          this.onToggleSelect(this.track);
+          return;
+        }
+        this.onPlay(this.track);
+      })
+      .hoverEffect(HoverEffect.Highlight)
+      .bindMenu(this.contextMenuOpen, this.moreMenuItems(this.track), {
+        placement: Placement.BottomLeft,
+        onDisappear: (): void => {
+          this.contextMenuOpen = false;
+        }
+      })
+      .onMouse((event?: MouseEvent): void => {
+        if (event !== undefined && event.button === MouseButton.Right
+          && event.action === MouseAction.Press && !this.selecting) {
+          event.stopPropagation();
+          this.contextMenuOpen = true;
+        }
+      })
+    }
+    .width('100%')
+    .padding({
+      left: this.inlineCard ? 0 : ITEM_WIDE_CARD_EDGE,
+      right: this.inlineCard ? 0 : ITEM_WIDE_CARD_EDGE,
+      top: ITEM_WIDE_CARD_GAP / 2,
+      bottom: ITEM_WIDE_CARD_GAP / 2
+    })
+    .translate({ y: this.enterOffsetY })
+    .opacity(this.enterOpacity)
+    .onAppear((): void => {
+      this.playEntrance();
     })
   }
 }

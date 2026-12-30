@@ -61,6 +61,10 @@ export class TabScrollerHolder {
   static plSortAllByTitle: () => void = (): void => {};
   /** ⋮ 菜单「取消按名称排序」：只关规则不动现有顺序 */
   static plClearTitleSorted: () => void = (): void => {};
+  /** 顶栏视图分段开关「唱片架 / 列表」：true = 切到唱片架，false = 切回列表 */
+  static plSetShelfView: (shelf: boolean) => void = (shelf: boolean): void => {};
+  /** 精简模式切换（歌单页 ⋮ 菜单入口）：翻转偏好、镜像并提示 */
+  static plToggleLiteMode: () => void = (): void => {};
 
   /** 首页列表控制器（HomePage 的 List 直挂此实例；Index 根栏绑定它驱动顶栏滚动模糊） */
   static home: Scroller = new Scroller();

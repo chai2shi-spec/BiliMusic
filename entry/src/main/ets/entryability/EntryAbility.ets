@@ -7,9 +7,11 @@ import {
   Configuration,
   ConfigurationConstant,
   Want,
-  AbilityConstant
+  AbilityConstant,
+  bundleManager
 } from '@kit.AbilityKit';
 import { rpc } from '@kit.IPCKit';
+import { deviceInfo } from '@kit.BasicServicesKit';
 import window from '@ohos.window';
 import display from '@ohos.display';
 import hiAppEvent from '@ohos.hiviewdfx.hiAppEvent';
@@ -27,7 +29,8 @@ import { initVideoTagStore, flushVideoTagsNow } from '../service/VideoTagStore';
 import { FormFactorHolder } from '../service/FormFactorHolder';
 import { initHomeFeedCache } from '../service/HomeFeedCacheStore';
 import { CallMethod, CollectAction, PlayActionType, RouterType } from '../widget/model/CardFormConstant';
-import { STORE_CURRENT_TRACK, STORE_IS_PLAYING, STORE_SAFE_TOP, STORE_SAFE_BOTTOM, STORE_NAV_BAR_BOTTOM, STORE_NAV_INDICATOR_BOTTOM, STORE_SAFE_LEFT, STORE_SAFE_RIGHT, STORE_WINDOW_WIDTH_VP, STORE_WINDOW_HEIGHT_VP, STORE_BAR_LAYOUT, STORE_PROGRESS_STYLE, STORE_PLAYER_CLOSE_ANIM, STORE_PLAYER_COVER_STYLE, STORE_ITEM_DISPLAY_STYLE, STORE_MINI_BAR_PROGRESS, STORE_MINI_BAR_AUTO_EXPAND, STORE_SHOW_DIARY_TAB, STORE_SHOW_SETTINGS_TAB, STORE_SHOW_HOME_CARDS, STORE_PLAYBACK_SPEED_ENABLED, STORE_PLAYBACK_SPEED, STORE_APP_FOREGROUND, STORE_AUDIO_MIX_ENABLED, STORE_OPEN_IN_BILI_ENABLED, STORE_SLEEP_TIMER_ENTRY_ENABLED, STORE_SKIP_INTRO_ENTRY_ENABLED, STORE_UP_SPACE_ENTRY_ENABLED, STORE_TRACK_VOLUME_ENTRY_ENABLED, STORE_CHAPTERS_ENTRY_ENABLED, STORE_DESC_ENTRY_ENABLED, STORE_LYRIC_CENTERED, STORE_DRAG_LYRIC_SEEK, STORE_IMMERSIVE_MATERIAL_TIER, STORE_FONT_SCALE, STORE_CARD_OPEN_PLAYER_SEQ, STORE_FUNC_ITEM_ORDER, STORE_FLOAT_LYRIC_ENABLED, STORE_FLOAT_LYRIC_LOCKED, STORE_FLOAT_LYRIC_ENTRY_ENABLED } from '../common/Constants';
+import { isBiliLinkUri, playBiliLink } from '../service/BiliDeepLink';
+import { STORE_CURRENT_TRACK, STORE_IS_PLAYING, STORE_SAFE_TOP, STORE_SAFE_BOTTOM, STORE_NAV_BAR_BOTTOM, STORE_NAV_INDICATOR_BOTTOM, STORE_SAFE_LEFT, STORE_SAFE_RIGHT, STORE_WINDOW_WIDTH_VP, STORE_WINDOW_HEIGHT_VP, STORE_BAR_LAYOUT, STORE_PROGRESS_STYLE, STORE_PLAYER_CLOSE_ANIM, STORE_PLAYER_COVER_STYLE, STORE_ITEM_DISPLAY_STYLE, STORE_MINI_BAR_PROGRESS, STORE_MINI_BAR_AUTO_EXPAND, STORE_SHOW_HOME_TAB, STORE_SHOW_DIARY_TAB, STORE_SHOW_SETTINGS_TAB, STORE_SHOW_HOME_CARDS, STORE_LITE_MODE, STORE_PLAYBACK_SPEED_ENABLED, STORE_PLAYBACK_SPEED, STORE_APP_FOREGROUND, STORE_AUDIO_MIX_ENABLED, STORE_OPEN_IN_BILI_ENABLED, STORE_OPEN_IN_PILINK_ENABLED, STORE_SLEEP_TIMER_ENTRY_ENABLED, STORE_SKIP_INTRO_ENTRY_ENABLED, STORE_UP_SPACE_ENTRY_ENABLED, STORE_TRACK_VOLUME_ENTRY_ENABLED, STORE_CHAPTERS_ENTRY_ENABLED, STORE_DESC_ENTRY_ENABLED, STORE_LYRIC_CENTERED, STORE_DRAG_LYRIC_SEEK, STORE_IMMERSIVE_MATERIAL_TIER, STORE_FONT_SCALE, STORE_CARD_OPEN_PLAYER_SEQ, STORE_FUNC_ITEM_ORDER, STORE_FLOAT_LYRIC_ENABLED, STORE_FLOAT_LYRIC_LOCKED, STORE_FLOAT_LYRIC_ENTRY_ENABLED } from '../common/Constants';
 
 /**
  * 空 Parcelable：CalleeCallback 签名要求回调返回 rpc.Parcelable ——
@@ -42,6 +45,9 @@ class EmptyParcelable implements rpc.Parcelable {
     return true;
   }
 }
+
+/** 是否 PC / 2in1：deviceType 静态只读，进程生命周期内不变（TwoColumnList 同款写法） */
+const IS_2IN1_DEVICE: boolean = deviceInfo.deviceType === '2in1';
 
 export default class EntryAbility extends UIAbility {
   /**
@@ -154,6 +160,30 @@ export default class EntryAbility extends UIAbility {
     }
   }
 
+  /**
+   * B 站链接深链处理（onCreate / onNewWant 共用）：
+   * 浏览器 / 分享面板打开 bilibili.com / b23.tv 链接（module.json5 的
+   * browsable skills 匹配）→ 解析 want.uri → 音频区 / 视频稿件直接播放。
+   * 播放前必须 await initRest（幂等 Promise）—— 冷启动深链到达 onCreate 时
+   * MusicPlayer 尚未 init（与 playByActionCall 同款时序兜底）。
+   */
+  private handleDeepLink(want: Want): void {
+    try {
+      const uri: string = want.uri ?? '';
+      if (!isBiliLinkUri(uri)) {
+        return;
+      }
+      console.info(`[EntryAbility] deep link: ${uri}`);
+      AppContainer.initRest(this.context)
+        .then((): Promise<void> => playBiliLink(uri))
+        .catch((e: Error): void => {
+          console.error(`[EntryAbility] deep link failed: ${e.message}`);
+        });
+    } catch (e) {
+      console.error(`[EntryAbility] handleDeepLink failed: ${e instanceof Error ? e.message : JSON.stringify(e)}`);
+    }
+  }
+
   onCreate(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     // 应用日志存储初始化：读回上次运行的历史日志 + 安装 console.error 全局
     // 收割（所有模块的 catch 错误自动入档，跨重启保留）。必须最先执行 ——
@@ -167,6 +197,8 @@ export default class EntryAbility extends UIAbility {
     initVideoTagStore(this.context);
     // 卡片路由：冷启动直达播放页（Index aboutToAppear 补刀消费 seq）
     this.handleCardRouter(want);
+    // B 站链接深链（冷启动）：音频区 / 视频稿件链接直接播放
+    this.handleDeepLink(want);
     // 卡片播控 / 收藏 / 锁屏卡片定时开关 call 通道（postCardAction CALL → callee）
     try {
       this.callee.on(CallMethod.PLAY_BY_ACTION, this.playByActionCall);
@@ -190,6 +222,8 @@ export default class EntryAbility extends UIAbility {
   onNewWant(want: Want, launchParam: AbilityConstant.LaunchParam): void {
     // 应用已在运行时卡片 router 再入（热启动直达播放页）
     this.handleCardRouter(want);
+    // B 站链接深链（热启动）：音频区 / 视频稿件链接直接播放
+    this.handleDeepLink(want);
   }
 
   /**
@@ -306,7 +340,16 @@ export default class EntryAbility extends UIAbility {
     // ① 窗口级全屏布局：把页面的布局范围从「安全区」扩展为「整个窗口」（含状态栏 / 导航栏），
     //    这是「内容能绘制到底部手势条下方」的前提。开启后系统不再帮忙避让，
     //    避让改由 Index 的根容器 / 页签层按避让区高度手动补 padding。
-    this.enableFullScreenLayout(windowStage);
+    //    PC / 2in1 跳过：自由窗口内容区本就不含系统栏（标题栏由系统装饰裁掉），
+    //    避让区恒为 0；再开全屏布局若被上报装饰高度会造成双重避让（顶部多出空条）。
+    if (!IS_2IN1_DEVICE) {
+      this.enableFullScreenLayout(windowStage);
+    } else {
+      console.info('[EntryAbility] 2in1 device: skip fullScreen layout');
+      // PC / 2in1 自由窗口：显式声明支持悬浮窗 / 全屏 / 分屏，并尝试从可能的
+      // 全屏启动态还原为悬浮窗，保证 PC 端默认以可拖拽缩放的窗口形态运行。
+      this.configurePcWindow(windowStage);
+    }
     // ② 必须在 loadContent 之前把避让区尺寸写进 AppStorage：首页 build 的首帧就要用它
     //    算「根容器底部让位 / 页签层顶部让位」，晚一拍会看到内容先贴边再弹回来。
     this.publishSafeArea(windowStage);
@@ -355,12 +398,16 @@ export default class EntryAbility extends UIAbility {
         // 拾音 / 设置页签显隐开关（外观设置可切）同批首发：Index 的 @StorageProp
         // 初值只是占位，真值必须首帧 build 前就位 —— 否则冷启动会先按 4 个页签
         // 渲染 HdsTabs、镜像到位后再闪变到隐藏后的页签数。
+        AppStorage.setOrCreate(STORE_SHOW_HOME_TAB, settings.showHomeTab);
         AppStorage.setOrCreate(STORE_SHOW_DIARY_TAB, settings.showDiaryTab);
         AppStorage.setOrCreate(STORE_SHOW_SETTINGS_TAB, settings.showSettingsTab);
         // 首页快捷卡显隐开关（外观设置可切）同批首发：HomePage 的 @StorageProp
         // 初值只是占位，真值必须首帧 build 前就位 —— 否则关掉开关的用户冷启动
         // 会先看到快捷卡行再闪变消失。
         AppStorage.setOrCreate(STORE_SHOW_HOME_CARDS, settings.showHomeCards);
+        // 精简模式开关（外观设置 / 歌单页菜单可切）同批首发：Index 首帧即按
+        // 精简布局渲染（隐藏页签、常驻展开迷你栏），避免冷启动闪四页签。
+        AppStorage.setOrCreate(STORE_LITE_MODE, settings.liteMode);
         // 倍速播放开关 + 倍速值（设置页可改）：播放页 ControlAreaComponent 的
         // @StorageProp 初值只是占位，真值必须首帧 build 前就位；倍速值同时是
         // MusicPlayer.init 恢复 playbackSpeed 字段的数据源。
@@ -398,6 +445,8 @@ export default class EntryAbility extends UIAbility {
         // @StorageProp 初值只是占位，真值必须首帧 build 前就位，否则关掉开关的
         // 用户启动时会先看到跳转图标再消失。
         AppStorage.setOrCreate(STORE_OPEN_IN_BILI_ENABLED, settings.openInBilibiliEnabled);
+        // 「在 PiLink 打开原视频」开关同批首发（同上）。
+        AppStorage.setOrCreate(STORE_OPEN_IN_PILINK_ENABLED, settings.openInPilinkEnabled);
         // 功能行功能项顺序（「自定义功能栏」排序页可改）同批首发：slice 新数组
         // 防止 AppStorage 镜像与 Preferences 内存缓存共享引用（任一侧原地改写
         // 会污染另一侧）；播放页 ControlAreaComponent 的 @StorageProp 初值只是占位，
@@ -442,6 +491,46 @@ export default class EntryAbility extends UIAbility {
         // Preferences 初始化失败也要让应用可进入（页面内读偏好有各自兜底）
         this.loadIndexPage(windowStage);
       });
+  }
+
+  /**
+   * PC / 2in1 窗口配置：声明主窗支持的窗口模式并还原为自由悬浮窗。
+   * 失败只记日志，不影响后续页面加载（沿用系统默认窗口形态）。
+   */
+  private configurePcWindow(windowStage: window.WindowStage): void {
+    try {
+      if (canIUse('SystemCapability.Window.SessionManager')) {
+        windowStage.setSupportedWindowModes([
+          bundleManager.SupportWindowMode.FLOATING,
+          bundleManager.SupportWindowMode.FULL_SCREEN,
+          bundleManager.SupportWindowMode.SPLIT
+        ])
+          .then((): void => {
+            console.info('[EntryAbility] PC supported window modes set');
+          })
+          .catch((err: BusinessError): void => {
+            console.error(`setSupportedWindowModes failed: ${err.code} ${err.message}`);
+          });
+      }
+    } catch (e) {
+      const msg: string = e instanceof Error ? `${e.name}: ${e.message}` : JSON.stringify(e);
+      console.error(`configurePcWindow modes failed: ${msg}`);
+    }
+    try {
+      windowStage.getMainWindow()
+        .then((win: window.Window): Promise<void> => {
+          return win.recover();
+        })
+        .then((): void => {
+          console.info('[EntryAbility] PC recover floating window done');
+        })
+        .catch((err: BusinessError): void => {
+          console.info(`recover floating window skipped: ${err.code} ${err.message}`);
+        });
+    } catch (e) {
+      const msg: string = e instanceof Error ? `${e.name}: ${e.message}` : JSON.stringify(e);
+      console.error(`configurePcWindow recover failed: ${msg}`);
+    }
   }
 
   /** 加载首页（成功 / Preferences 失败两路共用） */

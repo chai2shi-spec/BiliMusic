@@ -18,7 +18,7 @@ import { scheduleFavPushFlush } from './FavPushRunner';
 import { HomeCardStore } from './HomeCardStore';
 import { TrackDedupKeeper } from '../utils/TrackDedup';
 import { notifyCloudSyncDataChanged } from './CloudSyncHooks';
-import { markRecentCleared, markRecentDeleted } from './CloudSyncStore';
+import { forgetRemotePlaylist, markPlaylistDeleted, markRecentCleared, markRecentDeleted } from './CloudSyncStore';
 
 function createId(): string {
   return `pl_${Date.now()}_${Math.floor(Math.random() * 1e9).toString(36)}`;
@@ -1332,6 +1332,13 @@ function deletePlaylist(id: string): void {
     }
   }
   purgePlaylistData(id);
+  // 云同步：直标歌单墓碑（本函数是所有本地删除路径的汇聚点 = 可信删除信号），
+  // 读取端凭它跳过「远端独有歌单」分支里同 id 的云端加回 —— 否则
+  // 「删除歌单 → 读取云端」每轮都把快照原样恢复。再抹掉 remoteHashes
+  // 历史键，防兜底路径反复重下载已死的快照。写轮会把墓碑并入自己目录的
+  // tombstones.json（跨设备传播）并清理对应云端快照。
+  markPlaylistDeleted(id, Date.now());
+  forgetRemotePlaylist(id);
   persistPlaylists(getPlaylists().filter((p: Playlist): boolean => p.id !== id));
 }
 
@@ -2142,6 +2149,22 @@ function applyFavMirror(
   const displayTitle: string = favTitle.length > 0 ? favTitle : 'B 站收藏夹';
   const name: string = `${displayTitle}（收藏夹）`;
   const sourceId: string = favSourceId(mediaId);
+  /**
+   * 去重（自愈防线）：镜像内绝不允许重复 track.id —— PlaylistDetail 的
+   * LazyForEach keyGenerator 用 track.id，重复 key 会让滚动复用串行
+   * （后面的行显示成别的视频、点击播错）。API 层与 FavSyncManager 已分别
+   * 去重，这里按首次出现再拦一次，兜住历史脏数据与任何未来的上游回归。
+   */
+  const seenIds: Set<string> = new Set<string>();
+  const uniqueServer: Track[] = [];
+  for (let i = 0; i < serverTracks.length; i++) {
+    const st: Track = serverTracks[i];
+    if (!seenIds.has(st.id)) {
+      seenIds.add(st.id);
+      uniqueServer.push(st);
+    }
+  }
+  serverTracks = uniqueServer;
   const cover: string = serverTracks.length > 0 ? serverTracks[0].coverUrl : '';
   const existing: Playlist | null = getFavMirrorByMediaId(mediaId);
 
@@ -2187,7 +2210,17 @@ function applyFavMirror(
       }
     }
     added = fresh.length;
-    merged = fresh.concat(existing.tracks);
+    // 本地镜像历史重复条目自愈：拼接前按首次出现去重（fresh 的 id 已确保不与本地重叠）
+    const keptLocal: Track[] = [];
+    const seenLocal: Set<string> = new Set<string>();
+    for (let i = 0; i < existing.tracks.length; i++) {
+      const lt: Track = existing.tracks[i];
+      if (!seenLocal.has(lt.id)) {
+        seenLocal.add(lt.id);
+        keptLocal.push(lt);
+      }
+    }
+    merged = fresh.concat(keptLocal);
   } else {
     // 以服务端为准：按服务端顺序重建
     const serverIds: Set<string> = new Set<string>();

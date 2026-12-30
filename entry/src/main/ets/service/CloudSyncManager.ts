@@ -11,7 +11,8 @@
  *   ① 启动后 8s（避开启动网络高峰）；
  *   ② 数据变更去抖 20s（LibraryStore.persistPlaylists /
  *      PlaySessionStore.appendSession 经 CloudSyncHooks 广播到这里）；
- *   ③ 回前台且距上轮 >5min；
+ *   ③ 回前台且距上轮 >5min（延后 5s 执行，避开恢复首帧；云端不可用时
+ *      按 5min 冷却自动重探，探通即补一轮）；
  *   ④ 退后台时若有未写回的本地变更（write-only 轮，最后一个可靠时机）；
  *   ⑤ 页面「立即同步」手动触发。
  *
@@ -45,7 +46,8 @@ import {
   readDeviceFile,
   readOwnFileDirect,
   deleteDeviceFile,
-  triggerSystemSync
+  triggerSystemSync,
+  reprobeCloudDir
 } from './CloudDirClient';
 import {
   CloudFileHashPair,
@@ -71,6 +73,7 @@ import {
   getRecentClearedAt,
   getRecentDeleted,
   putRecentTraces,
+  getPlaylistTombstones,
   loadMergeBase,
   saveMergeBase
 } from './CloudSyncStore';
@@ -78,6 +81,7 @@ import {
   CloudDeviceMeta,
   CloudPlaylistIndexEntry,
   CloudRecentPayload,
+  collectResurrectionBlockIds,
   mergePlaylist,
   mergeRecentTracks,
   mergeTombstones,
@@ -138,6 +142,16 @@ const CLOUD_SYNC_MAX_AUTO_CONTINUE: number = 3;
  */
 const CLOUD_SYNC_LATE_READ_DELAY_MS: number = 15000;
 const CLOUD_SYNC_LATE_READ_MAX: number = 3;
+/**
+ * 回前台补轮 / 重探的延后（ms）。
+ * 挂起恢复后的首帧渲染窗口内主线程最脆，而本模块的重探与补轮都含主线程
+ * 同步 hmdfs IO（el2/cloud 是 IPC+网络支撑的分布式文件系统，挂起恢复后
+ * 链路冷，单次同步调用几十~几百 ms）—— 回前台瞬间跑会顶掉首帧，表现为
+ * 「回前台卡一下」。延后避开恢复动画。
+ */
+const CLOUD_SYNC_FOREGROUND_DEFER_MS: number = 5000;
+/** 云端不可用时的自动重探冷却（ms）：重探 = 主线程同步 hmdfs IO，不得每次回前台都跑 */
+const CLOUD_SYNC_REPROBE_COOLDOWN_MS: number = 5 * 60 * 1000;
 
 let inited: boolean = false;
 /** 一轮进行中（串行化标志） */
@@ -156,6 +170,18 @@ let debounceTimer: number = -1;
 let lastSyncTriggerAt: number = 0;
 /** 系统同步迟到导致的补读已连续排了几次（拿满数据即归零，防死循环） */
 let lateReadCount: number = 0;
+/** 回前台延后定时器（-1 = 无）：补轮 / 重探统一延后执行 */
+let foregroundDeferTimer: number = -1;
+/** 云端不可用时的自动重探冷却截止时刻（0 = 本进程还没自动探过） */
+let reprobeCooldownUntilMs: number = 0;
+/** 应用当前是否前台（随 EntryAbility onForeground/onBackground 更新，先于 inited 判断） */
+let appInForeground: boolean = true;
+/**
+ * 后台期间到期的轮请求挂起标志。定时器在进程挂起期间冻结、解冻时立即补发——
+ * 补发时刻恰在回前台首帧前几百 ms，此时跑轮（主线程同步 hmdfs IO）必卡首帧。
+ * 挂起到下次回前台 +CLOUD_SYNC_FOREGROUND_DEFER_MS 再执行。
+ */
+let pendingRoundOnForeground: boolean = false;
 
 /**
  * 一轮的量化结果：只用于「同步完成」弹窗的文案，不参与任何合并判断。
@@ -307,7 +333,8 @@ function bumpCloudSyncRev(): void {
 /**
  * 初始化（AppContainer.initRest 调用，幂等）。
  * 注册数据变更监听 + 8s 后首轮；云端目录不可用（系统开关未开）时
- * 监听照常注册 —— 用户中途打开系统开关后无需重启，下一轮探针自然通过。
+ * 监听照常注册 —— 用户中途打开系统开关后无需重启，回前台自动重探接上
+ * （见 runForegroundSync 的 5min 冷却）。
  */
 export function initCloudSync(context: common.UIAbilityContext): void {
   if (inited) {
@@ -355,22 +382,78 @@ function onDataChanged(): void {
   }, CLOUD_SYNC_DATA_DEBOUNCE_MS);
 }
 
-/** 回前台（EntryAbility.onForeground 调用）：距上轮 >5min 补一轮 */
+/**
+ * 回前台（EntryAbility.onForeground 调用）：距上轮 >5min 补一轮。
+ * 一律延后 CLOUD_SYNC_FOREGROUND_DEFER_MS 执行 —— 重探与补轮都含主线程
+ * 同步 hmdfs IO，回前台瞬间跑会卡掉挂起恢复后的首帧（见常量注释）。
+ */
 export function onCloudSyncForeground(): void {
+  appInForeground = true;
   if (!inited) {
     return;
   }
-  if (Date.now() - getLastRoundAt() > CLOUD_SYNC_FOREGROUND_GAP_MS) {
+  if (foregroundDeferTimer >= 0) {
+    return;
+  }
+  foregroundDeferTimer = setTimeout((): void => {
+    foregroundDeferTimer = -1;
+    runForegroundSync();
+  }, CLOUD_SYNC_FOREGROUND_DEFER_MS);
+}
+
+/**
+ * 回前台延后到达后的实际工作（重探 + 补轮）。
+ *
+ * 自动重探：用户可能刚在系统设置里打开同步开关，或启动探针时云服务未就绪。
+ * 探通了立刻补一轮，无需用户回云同步页手动点「重新检测」。
+ * 冷却闸门：重探是主线程同步 hmdfs IO，云端不可用（开关没开 / 会话半坏）
+ * 时每次回前台都探必卡 —— 5 分钟至多自动探一次（云同步页手动
+ * 「重新检测」不经此路径，不受冷却限制）。
+ */
+function runForegroundSync(): void {
+  if (!isCloudDirAvailable()) {
+    if (Date.now() < reprobeCooldownUntilMs) {
+      return;
+    }
+    reprobeCooldownUntilMs = Date.now() + CLOUD_SYNC_REPROBE_COOLDOWN_MS;
+    if (!reprobeCloudDir()) {
+      return;
+    }
+    // 探通了：挂起的轮请求一并了结
+    pendingRoundOnForeground = false;
+    requestCloudSyncRound(true);
+    return;
+  }
+  // 后台挂起的轮请求（如启动后即退后台、init 首轮被冻结到解冻才补发）优先执行
+  if (pendingRoundOnForeground) {
+    pendingRoundOnForeground = false;
+    requestCloudSyncRound(true);
+    return;
+  }
+  // 补轮仅在本地有脏数据（待写回）时跑：完整读轮含主线程同步 hmdfs IO，
+  // 每次回前台都跑会卡滑动（实测一轮 ~1.4s 主线程阻塞，且 applied=0 几乎无收益）。
+  // 远端变化由数据变更监听兜底 —— 挂起期间排队的变更事件解冻后会补发。
+  // debounceTimer 已挂起时说明 20s 去抖轮即将处理脏数据，不重复触发。
+  if (dirtySinceWrite && debounceTimer === -1 &&
+    Date.now() - getLastRoundAt() > CLOUD_SYNC_FOREGROUND_GAP_MS) {
     requestCloudSyncRound(true);
   }
 }
 
 /** 退后台（EntryAbility.onBackground 调用）：有未写回变更时补一轮写回 */
 export function onCloudSyncBackground(): void {
+  appInForeground = false;
+  // 回前台的延后补轮还没跑就又退后台了：取消 —— 后台跑重探只是白耗主线程，
+  // 真有未写回变更由下面的 write-only 轮兜底。
+  if (foregroundDeferTimer >= 0) {
+    clearTimeout(foregroundDeferTimer);
+    foregroundDeferTimer = -1;
+  }
   if (!inited || !dirtySinceWrite) {
     return;
   }
-  requestCloudSyncRound(false);
+  // allowInBackground：退后台写回是有意的后台工作，不受前台闸门限制
+  requestCloudSyncRound(false, false, true);
 }
 
 /**
@@ -388,9 +471,17 @@ function reportSyncFailure(msg: string): void {
  * @param full true = 读取 + 写回；false = 仅写回（退后台兜底）
  * @param manual true = 页面「立即读取云端」手动触发：无视「自动读取」
  *   开关强制读（用户点击就是意图本身）
+ * @param allowInBackground true = 允许在后台执行（仅退后台写回兜底用）。
+ *   后台（含解冻时补发的到期定时器，如启动 8s 首轮 / 数据变更去抖）一律挂起，
+ *   否则主线程同步 hmdfs IO 会撞上回前台首帧 —— 挂起到下次回前台延后执行。
  */
-export function requestCloudSyncRound(full: boolean, manual: boolean = false): void {
+export function requestCloudSyncRound(full: boolean, manual: boolean = false,
+  allowInBackground: boolean = false): void {
   if (!inited) {
+    return;
+  }
+  if (!allowInBackground && !appInForeground) {
+    pendingRoundOnForeground = true;
     return;
   }
   if (running) {
@@ -1015,10 +1106,21 @@ async function applyRemote(remotePlaylists: Map<string, Playlist[]>,
       }
     }
     // ③ 远端独有歌单（本机没有的）：跨设备版本间并集（无本地视角，base 不可信 → 并集安全阀）
+    //    复活阻断：本机刚删的歌单（deletePlaylist 直标墓碑）与云端墓碑判死的 id
+    //    不允许从云端加回 —— 否则「删除歌单 → 读取云端」每轮都把快照原样恢复
+    //    （快照与索引都刻意不删，见 writeRound ③）。只挡「云端新增」，绝不删
+    //    本地：与墓碑退出删除端的取舍（见 ①②）不冲突。
+    const blockedIds: Set<string> = collectResurrectionBlockIds(mergedTombstones,
+      getPlaylistTombstones(), CLOUD_TOMBSTONE_TTL_MS, Date.now());
+    let blockedRestores: number = 0;
     const remoteIds: string[] = Array.from(remotePlaylists.keys());
     for (let r = 0; r < remoteIds.length; r++) {
       const plId: string = remoteIds[r];
       if (seenIds.has(plId) || liveIds.has(plId)) {
+        continue;
+      }
+      if (blockedIds.has(plId)) {
+        blockedRestores++;
         continue;
       }
       const versions: Playlist[] = remotePlaylists.get(plId) ?? [];
@@ -1028,6 +1130,9 @@ async function applyRemote(remotePlaylists: Map<string, Playlist[]>,
       const sorted: Playlist[] = versions.slice().sort(
         (a: Playlist, b: Playlist): number => updatedMsOf(b) - updatedMsOf(a));
       mergedList.push(mergePlaylist(sorted[0], sorted.slice(1), null));
+    }
+    if (blockedRestores > 0) {
+      console.info(`[CloudSync] tombstone blocked ${blockedRestores} remote-only playlist restore(s)`);
     }
     if (shrunk > 0) {
       console.warn(`[CloudSync] merge shrank ${shrunk} playlist(s), kept local tracks`);
@@ -1207,6 +1312,23 @@ async function writeRound(deadline: number): Promise<void> {
       }
     }
   }
+  // 本地直标墓碑（deletePlaylist 记的、可信删除信号）并入云端墓碑表：
+  // 覆盖「删除发生在两次写轮之间、差集基准尚未更新」的场景，也让删除跨设备
+  // 传播（其他设备读取端凭它跳过同 id 的「远端独有歌单」加回）。
+  // 已有同 id 不覆盖：保最早删除时刻（与 mergeTombstones「一台删了就算删」同口径）。
+  const localTombstones: Record<string, number> = getPlaylistTombstones();
+  const localTbIds: string[] = Object.keys(localTombstones);
+  for (let i = 0; i < localTbIds.length; i++) {
+    const id: string = localTbIds[i];
+    const t: number = localTombstones[id];
+    if (typeof t !== 'number' || !Number.isFinite(t) || t <= 0) {
+      continue;
+    }
+    if (ownTombstones[id] === undefined) {
+      ownTombstones[id] = t;
+      console.info(`[CloudSync] tombstone merged (local mark): ${id}`);
+    }
+  }
   // ⚠️ 这里**故意不删云端快照**（曾经想过用 unlink 表达删除传播，已放弃）：
   // 差集 `prevIds - currentIds` 分不清「用户删了这个歌单」和「本地这一轮把歌单
   // 弄丢了」（库没加载完 / 被误删 / 迁移中间态）。误删后第一次写轮如果去
@@ -1226,6 +1348,21 @@ async function writeRound(deadline: number): Promise<void> {
   if (getOwnFileHash('tombstones.json') !== tbHash) {
     if (await writeOne('tombstones.json', tbJson)) {
       hashUpdates.push({ key: 'tombstones.json', hash: tbHash });
+    }
+  }
+  // 直标墓碑对应的自己目录快照一并清理。上面「故意不删云端快照」否决的是
+  // **差集推导**的 unlink（分不清「用户删了」和「本地弄丢了」）；这里的依据是
+  // 用户亲手删除（deletePlaylist 直标），不是「本轮没见到」，两者本质不同。
+  // 不清理的话 60 天 TTL 过后墓碑出表，快照仍在，目录列举 / 历史键兜底会把它
+  // 再次当「远端独有歌单」加回来。差集推导的墓碑不触发 unlink（维持原谨慎语义）。
+  // 索引无需处理：本设备 playlist-index.json 每轮按当前 scope 全量重建，被删 id 自然出局。
+  for (let i = 0; i < localTbIds.length; i++) {
+    const id: string = localTbIds[i];
+    if (currentSet.has(id)) {
+      continue;
+    }
+    if (deleteDeviceFile(ownDeviceId, `playlists/${id}.json`)) {
+      console.info(`[CloudSync] tombstone pruned own snapshot: ${id}`);
     }
   }
   // ④ 会话月份分片（与本地分片同构，逐月 hash 比对）

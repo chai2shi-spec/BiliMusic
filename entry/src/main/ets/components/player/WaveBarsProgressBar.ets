@@ -9,7 +9,7 @@
  *     （只动 transform，不逐帧改 height，零重排）；
  *   · 拖拽增亮 —— 拖拽中未播条提亮（#33 → #66 白），经过处随进度点亮；
  *   · 落位亮波 —— 松手 seek 后一次性 350ms 头部 ±4 根竖条 scaleY 波峰回落。
- * 播放态 play/pause（@Watch STORE_IS_PLAYING）。
+ * 播放态 play/pause（V2 域类 isPlaying @Monitor）。
  *
  * 性能（相位每帧回写若落在父组件：80 根竖条的 ForEach 每帧重 diff +
  * 全条配色/缩放重算，故按下述分层）：
@@ -25,7 +25,8 @@ import { AnimatorOptions, AnimatorResult } from '@kit.ArkUI';
 import { Track } from '../../model/MusicModels';
 import { StyleConstants } from '../../common/constants/StyleConstants';
 import { DECORATIVE_ANIM_FRAME_RATE } from '../../common/constants/InteractionConstants';
-import { STORE_CURRENT_TRACK, STORE_IS_PLAYING, STORE_THEME_PRIMARY } from '../../common/Constants';
+import { ThemeState } from '../../common/state/ThemeState';
+import { PlayerState } from '../../common/state/PlayerState';
 import { ProgressMath, PROGRESS_MARK_WIDTH_VP, PROGRESS_MARK_HEIGHT_VP, PROGRESS_MARK_COLOR } from './ProgressMath';
 
 /** 命中区高度（vp） */
@@ -58,26 +59,34 @@ const WAVE_FLASH_AMP: number = 0.3;
  * 视觉公式：scaleY = 1 + 律动×邻近衰减 + 亮波×邻近衰减；
  * 配色：已播主题色 / 未播半透明白，拖拽提亮。
  */
-@Component
+@ComponentV2
 struct WaveHeadPulse {
   /** 进度头所在竖条绝对索引（律动锚点） */
-  @Prop headIdx: number = 0;
+  @Param headIdx: number = 0;
   /** 已播竖条数：竖条 i 已播 ⇔ i+1 ≤ playedCount（与父级配色公式等价） */
-  @Prop playedCount: number = 0;
+  @Param playedCount: number = 0;
   /** 全轨高度集（父组件轨宽/曲目变化时重算传入） */
-  @Prop heights: number[] = [];
+  @Param heights: number[] = [];
   /** 拖拽态：未播条提亮一档 */
-  @Prop dragging: boolean = false;
+  @Param dragging: boolean = false;
   /** 落位亮波触发序号（父组件松手 seek 时自增） */
-  @Prop @Watch('onFlashSeq') flashSeq: number = 0;
+  @Param flashSeq: number = 0;
 
-  @StorageLink(STORE_IS_PLAYING) @Watch('onPlayingChanged') isPlay: boolean = false;
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  /** 播放页主题色（V2 域类订阅） */
+  theme: ThemeState = ThemeState.instance();
+  /** 播放态（V2 域类订阅）：律动续动/冻结的动画开关源 */
+  player: PlayerState = PlayerState.instance();
+
+  /** 播放态计算属性：域类 @Trace 直读，@Monitor 据此驱动律动续动/冻结 */
+  @Computed
+  get isPlay(): boolean {
+    return this.player.isPlaying;
+  }
 
   /** 头部律动相位（0~1）：headAnim 每帧回写（只驱动本组件 ≤9 根竖条） */
-  @State headT: number = 0;
+  @Local headT: number = 0;
   /** 落位亮波进度（0 起波 → 1 平息） */
-  @State flashPhase: number = 1;
+  @Local flashPhase: number = 1;
 
   /** 头部律动 animator（aboutToAppear 创建，销毁时 finish） */
   private headAnim: AnimatorResult | null = null;
@@ -123,7 +132,8 @@ struct WaveHeadPulse {
   }
 
   /** 播放态变化：律动续动/冻结 */
-  onPlayingChanged(_propName: string): void {
+  @Monitor('isPlay')
+  onPlayingChanged(mon: IMonitor): void {
     const anim: AnimatorResult | null = this.headAnim;
     if (anim !== null) {
       if (this.isPlay) {
@@ -135,7 +145,8 @@ struct WaveHeadPulse {
   }
 
   /** 父组件松手 seek：触发序号自增，起一次性亮波 */
-  onFlashSeq(_propName: string): void {
+  @Monitor('flashSeq')
+  onFlashSeq(mon: IMonitor): void {
     this.playFlash();
   }
 
@@ -161,7 +172,7 @@ struct WaveHeadPulse {
   /** 竖条颜色：已播主题色 / 未播半透明白，拖拽提亮 */
   private barColor(absIdx: number): ResourceColor {
     if (absIdx + 1 <= this.playedCount) {
-      return this.themePrimary;
+      return this.theme.themePrimary;
     }
     return this.dragging ? '#66FFFFFF' : $r('app.color.slider_track');
   }
@@ -211,34 +222,42 @@ struct WaveHeadPulse {
   }
 }
 
-@Component
+@ComponentV2
 export struct WaveBarsProgressBar {
   /** 显示进度（秒）：父组件按拖拽态合成（dragging ? dragValue : sliderValue） */
-  @Prop value: number = 0;
+  @Param value: number = 0;
   /** 生效总时长（秒）：<=0 时进度按 0 处理、触摸不上报 */
-  @Prop max: number = 0;
+  @Param max: number = 0;
   /** 章节分段起点集（秒，不含 0）：空数组 = 无分段，不渲染刻度 */
-  @Prop marks: number[] = [];
+  @Param marks: number[] = [];
   /**
    * 拖拽起止/移动回调（秒）：父组件持有交互状态并决定是否 seek。
    * ⚠️ 不能叫 onDragStart/onDragMove/onDragEnd —— 与 CustomComponent 内置
    * 拖拽事件方法同名，编译器按基类签名校验直接报类型不兼容。
    */
-  onSeekStart: () => void = (): void => {};
-  onSeekMove: (sec: number) => void = (_sec: number): void => {};
-  onSeekEnd: (sec: number) => void = (_sec: number): void => {};
+  @Param onSeekStart: () => void = (): void => {};
+  @Param onSeekMove: (sec: number) => void = (_sec: number): void => {};
+  @Param onSeekEnd: (sec: number) => void = (_sec: number): void => {};
 
-  @StorageLink(STORE_CURRENT_TRACK) @Watch('onTrackChanged') currentTrack: Track | null = null;
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  /** 播放页主题色（V2 域类订阅）：已播层竖条着色跟随切色刷新 */
+  theme: ThemeState = ThemeState.instance();
+  /** 当前播放曲目（V2 域类订阅）：竖条伪随机高度的种子源，切歌换样 */
+  player: PlayerState = PlayerState.instance();
+
+  /** 当前播放曲目计算属性：域类 @Trace 直读，@Monitor 据此触发高度集重算 */
+  @Computed
+  get currentTrack(): Track | null {
+    return this.player.currentTrack;
+  }
 
   /** 实测轨道宽度（vp）：竖条数量与手势换算的数据源 */
-  @State trackWidth: number = 0;
+  @Local trackWidth: number = 0;
   /** 组件内拖拽态：只驱动视觉反馈（未播条提亮），交互真值在父组件 */
-  @State dragging: boolean = false;
+  @Local dragging: boolean = false;
   /** 各竖条高度（vp）：轨宽 / 曲目变化时一次性重算，不逐帧动 */
-  @State barHeights: number[] = [];
-  /** 落位亮波触发序号：松手 seek 时自增，子组件 @Watch 后起一次性亮波 */
-  @State flashSeq: number = 0;
+  @Local barHeights: number[] = [];
+  /** 落位亮波触发序号：松手 seek 时自增，子组件 @Monitor 后起一次性亮波 */
+  @Local flashSeq: number = 0;
 
   /** Area 尺寸（Length）→ vp 数值；资源型（理论上不会出现）按 0 兜底 */
   private toVp(v: Length): number {
@@ -246,7 +265,8 @@ export struct WaveBarsProgressBar {
   }
 
   /** 切歌 → 伪随机高度集整体换样（同轨宽下数量不变，只换高度） */
-  onTrackChanged(_propName: string): void {
+  @Monitor('currentTrack')
+  onTrackChanged(mon: IMonitor): void {
     this.recomputeHeights();
   }
 
@@ -266,7 +286,7 @@ export struct WaveBarsProgressBar {
       return;
     }
     const n: number = Math.max(1, Math.floor((this.trackWidth + WAVE_GAP_VP) / (WAVE_BAR_VP + WAVE_GAP_VP)));
-    // ?. 同时兜住 null / undefined / 缺 id 字段（@StorageLink 运行时可能送 undefined）
+    // ?. 同时兜住 null / 缺 id 字段（域类 currentTrack 为 Track | null）
     const seed: string = this.currentTrack?.id ?? 'waveDefault';
     const heights: number[] = [];
     for (let i: number = 0; i < n; i++) {
@@ -345,7 +365,7 @@ export struct WaveBarsProgressBar {
               .width(WAVE_BAR_VP)
               .height(h)
               .borderRadius(WAVE_BAR_VP / 2)
-              .backgroundColor(this.themePrimary)
+              .backgroundColor(this.theme.themePrimary)
           }, (h: number, i: number) => `${i}_${h}`)
         }
         .width(this.trackWidth)
@@ -414,7 +434,7 @@ export struct WaveBarsProgressBar {
           return;
         }
         this.dragging = false;
-        // 落位亮波：序号自增交给律动子树起波（子组件 @Watch）
+        // 落位亮波：序号自增交给律动子树起波（子组件 @Monitor）
         this.flashSeq++;
         this.onSeekEnd(sec);
       }

@@ -12,8 +12,7 @@
  */
 
 import {
-  CONTENT_END_OFFSET, STORE_ASR_ENGINE_ID, STORE_ASR_MODEL_PROGRESS,
-  STORE_SAFE_BOTTOM, STORE_SAFE_TOP
+  CONTENT_END_OFFSET, STORE_ASR_ENGINE_ID
 } from '../common/Constants';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
@@ -39,34 +38,55 @@ import {
 import {
   selectAsrEngine, clearAsrEngine
 } from '../service/asr/AsrEngineRegistry';
+import { LayoutState } from '../common/state/LayoutState';
+import { TranscribeState } from '../common/state/TranscribeState';
 
 /** 卡片行左右内边距（与 InsetCardGroup 的 16vp 对齐） */
 const ROW_H_PADDING: number = 16;
 
-@Component
+@ComponentV2
 export struct AsrModelPage {
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
+  transcribe: TranscribeState = TranscribeState.instance();
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 当前引擎 id（模型行高亮 + 选择入口；空串 = 未选择） */
-  @StorageProp(STORE_ASR_ENGINE_ID) @Watch('onEngineChanged') engineId: string = '';
-  /** 下载进度快照（JSON 字符串，解析到 @State 对象驱动逐行刷新） */
-  @StorageProp(STORE_ASR_MODEL_PROGRESS) @Watch('onProgressChanged') progressText: string = '';
+  @Computed
+  get engineId(): string {
+    return this.transcribe.asrEngineId;
+  }
+  /** 下载进度快照（JSON 字符串，解析到 @Local 对象驱动逐行刷新） */
+  @Computed
+  get progressText(): string {
+    return this.transcribe.asrModelProgress;
+  }
   /** 每个模型的安装状态（版本号式刷新：数组元素变更触发 ForEach 重建） */
-  @State modelStates: AsrModelState[] = [];
+  @Local modelStates: AsrModelState[] = [];
   /** 下载中模型 id */
-  @State downloadingId: string = '';
+  @Local downloadingId: string = '';
   /** 下载进度百分比 */
-  @State downloadPercent: number = 0;
+  @Local downloadPercent: number = 0;
   /** 累计占用（字节） */
-  @State usedBytes: number = 0;
+  @Local usedBytes: number = 0;
 
   /** 滚动控制器：bindToScrollable 绑给 HDS 标题栏，滚动模糊效果依赖此绑定 */
   private pageScroller: Scroller = new Scroller();
   /** 自绘顶栏渐变模糊层进度更新器（命令式驱动，高频回调零重建） */
   private topBlurUpdater: TopBlurProgressUpdater = new TopBlurProgressUpdater();
   /** 子页转场的横移量（相对页面自身宽度）：转场代理里按 push/pop 方向临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   /** 滚动进度喂给顶栏渐变模糊层（内容不足一屏时恒 0，透明无副作用） */
   private syncTopBlurProgress(): void {
@@ -109,15 +129,16 @@ export struct AsrModelPage {
   aboutToAppear(): void {
     this.syncTopBlurProgress();
     this.refreshStates();
-    this.onProgressChanged();
+    this.handleProgressText();
   }
 
-  /** 引擎 id 被外部改动（如歌词面板 chooser）时同步开关状态 */
-  onEngineChanged(): void {
-    // 只刷新列表高亮（@StorageProp 已驱动 rebuild），无额外副作用
+  @SyncMonitor('progressText')
+  onProgressChanged(m: IMonitor): void {
+    this.handleProgressText();
   }
 
-  onProgressChanged(): void {
+  /** 进度快照消费：解析行上下载态 / 百分比 / 错误提示；一轮结束重读状态（aboutToAppear 补一次，@SyncMonitor 不响应初始化） */
+  private handleProgressText(): void {
     if (this.progressText.length === 0) {
       return;
     }
@@ -387,11 +408,21 @@ export struct AsrModelPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
         Scroll(this.pageScroller) {
           Column() {
-            Blank().height(this.safeTop + NAV_TITLE_BAR_HEIGHT).width('100%')
+            if (!this.embedded) {
+              Blank().height(this.safeTop + NAV_TITLE_BAR_HEIGHT).width('100%')
+            }
 
             SectionHeader({ headerText: '内置模型' })
             InsetCard() {
@@ -429,7 +460,7 @@ export struct AsrModelPage {
             Blank().height(CONTENT_END_OFFSET + this.safeBottom)
           }
           .width('100%')
-          .constraintSize({ maxWidth: BreakpointConstants.contentMaxWidth(this.currentBreakpoint) })
+          .constraintSize({ maxWidth: this.embedded ? 10000 : BreakpointConstants.contentMaxWidth(this.currentBreakpoint) })
           .margin({ left: 'auto', right: 'auto' })
         }
         .width('100%')
@@ -444,14 +475,22 @@ export struct AsrModelPage {
         })
 
         // 顶栏渐变模糊层：盖滚动内容之上（z 序低于 HDS titleBar）
-        TopGradientBlurOverlay({
-          barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
-          updater: this.topBlurUpdater
-        })
+        if (!this.embedded) {
+          TopGradientBlurOverlay({
+            barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
+            updater: this.topBlurUpdater
+          })
+        }
       }
       .width('100%')
       .height('100%')
       .backgroundColor($r('app.color.bg_page'))
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     .titleBar({
       avoidLayoutSafeArea: true,

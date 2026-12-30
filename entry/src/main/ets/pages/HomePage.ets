@@ -46,7 +46,8 @@ import {
   MusicCenterItem,
   MusicCenterRelatedArchive
 } from '../api/BilibiliApi';
-import { Playlist, Track, VideoDetail, buildTrack, ITEM_DISPLAY_LIST, ITEM_DISPLAY_GRID } from '../model/MusicModels';
+import { Playlist, Track, VideoDetail, buildTrack, ITEM_DISPLAY_GRID, ITEM_DISPLAY_WIDE } from '../model/MusicModels';
+import { ITEM_WIDE_CARD_EDGE } from '../common/constants/ItemWideCardTokens';
 import { LibraryStore } from '../service/LibraryStore';
 import { TrackItem } from '../components/TrackItem';
 import { TrackCard } from '../components/TrackCard';
@@ -57,8 +58,8 @@ import { toHttpsUrl, stripHtmlTags, toThumbUrl, formatDurationText } from '../ut
 import { openCollectionOrPlay } from '../utils/CollectionNavigator';
 import { ComponentContent, CustomContentDialog } from '@kit.ArkUI';
 import { NavStackHolder } from '../service/NavStackHolder';
-import { UpSpaceRouteParam } from '../service/NavRouteParams';
-import { NeteasePlaylistRow, NeteasePlaylistCard } from '../components/NeteasePlaylistItem';
+import { UpSpaceRouteParam, SearchLongTakeParam } from '../service/NavRouteParams';
+import { NeteasePlaylistRow, NeteasePlaylistCard, NeteasePlaylistWideCard } from '../components/NeteasePlaylistItem';
 import {
   NeteasePlaylistSummary,
   NeteaseHotSong,
@@ -80,23 +81,17 @@ import { currentNetworkLabel, hasNetwork } from '../utils/NetworkUtil';
 import {
   CONTENT_END_OFFSET,
   DEFAULT_PLAYLIST_NAME,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_NET_RETRY_REV,
-  STORE_FEED_FILTER_REV,
   STORE_SEARCH_TAB,
-  STORE_ITEM_DISPLAY_STYLE,
-  STORE_THEME_DEEP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_ON,
-  STORE_SHOW_HOME_CARDS,
   STORE_HOME_SEARCH_ENTRY_ACTIVE,
   STORE_HOME_CHIPS_ACTIVE,
-  STORE_LIBRARY_REV,
-  STORE_WINDOW_WIDTH_VP,
-  STORE_WINDOW_HEIGHT_VP,
   STORE_HOT_MATCHING_INDEX
 } from '../common/Constants';
+import { SearchUiState } from '../common/state/SearchUiState';
+import { ThemeState } from '../common/state/ThemeState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
+import { LayoutState } from '../common/state/LayoutState';
+import { SignalsState } from '../common/state/SignalsState';
+import { MainUiState } from '../common/state/MainUiState';
 import { HotSongRow } from '../components/HotSongRow';
 import { dialogBodyMaxHeightVp } from '../common/utils/DeviceForm';
 import { FlingSampler } from '../components/FlingSampler';
@@ -105,7 +100,6 @@ import { MaterialTokens } from '../common/style/MaterialTokens';
 import { showAppToast } from '../components/AppToast';
 import { PLAYBACK_LOG_INFO, PLAYBACK_LOG_ERROR, recordPlaybackLog } from '../service/PlaybackLogStore';
 import { showConfirm } from '../components/AppAlertDialog';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import {
   RowOf,
   RowDataSource,
@@ -291,6 +285,12 @@ const NETEASE_PAGE_SIZE: number = 30;
 const NETEASE_REFRESH_RANDOM_PAGES: number = 10;
 /** 推荐流每页条数：实测 ps=20 时约 17 条有效（其余是登录引导/广告卡片） */
 const RECOMMEND_FEED_PS: number = 20;
+/**
+ * 下拉刷新时 popular 榜随机页池大小：前 N 页内随机跳一页（1..N-1，排除第 1 页
+ * 固定档位，保证每次刷新大概率换内容）。服务端同参数返回同页内容，想让下拉
+ * 刷新有感知就换页取数；池子取前 4 页是热度与新鲜度的折中（越靠后越冷）。
+ */
+const POPULAR_REFRESH_RANDOM_PAGES: number = 4;
 /** 过滤后首屏目标条数：筛选开启且不足时自动补拉推荐流翻页 */
 const RECOMMEND_TOPUP_TARGET: number = 15;
 /** 单次补页最多拉几轮（防极端筛选下请求风暴；每轮约 17 条有效内容） */
@@ -334,33 +334,61 @@ const SKELETON_ROW_INDEXES: number[] = [0, 1, 2, 3, 4, 5, 6, 7];
 /** 诊断：HomePage 实例号（排查多壳 / 折叠开合的挂载顺序） */
 let homePageInstanceSeq: number = 0;
 
-@Component
+@ComponentV2
 export struct HomePage {
+  /** 搜索 UI 域类（V2 订阅，StoreSync 镜像 AppStorage）：内容 tab / 头部在场镜像 */
+  searchUi: SearchUiState = SearchUiState.instance();
+  /** 主题域类（V2 订阅）：主题色三键 */
+  theme: ThemeState = ThemeState.instance();
+  /** 播放设置域类（V2 订阅）：首页快捷卡显隐 / 条目展示 */
+  settings: UiSettingsState = UiSettingsState.instance();
+  /** 布局域类（V2 订阅）：安全区 / 断点 / 横竖屏 / 窗口宽高 */
+  layout: LayoutState = LayoutState.instance();
+  /** 信号域类（V2 订阅）：媒体库 / 筛选 / 网络重试信号 */
+  signals: SignalsState = SignalsState.instance();
+  /** 主 UI 域类（V2 订阅）：热歌榜「匹配中」榜位 */
+  mainUi: MainUiState = MainUiState.instance();
+
   /** 内容 tab（'recommend'/'ranking'/'center'/'netease'）：HomeCategoryChips 写、本页读；非法值兜底为 recommend（见 normalizeTab） */
-  @StorageLink(STORE_SEARCH_TAB) @Watch('onTabChanged') tab: string = 'recommend';
+  @Computed get tab(): string {
+    return this.searchUi.searchTab;
+  }
+
   /** 主题色深色运行时值：歌单选择弹层的「新建歌单并加入」跟随切色刷新 */
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
+  @Computed get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
+
   /** 主题色运行时值：热歌榜「播放全部」主 CTA 实底跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+
   /** 主 CTA 实底上的深字色（播放全部 themePrimary 底 + themeOn 字，设计方案 §2 规则 2） */
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
+  @Computed get themeOn(): string {
+    return this.theme.themeOn;
+  }
+
   /**
    * 首页快捷卡显隐（设置 → 外观「首页快捷卡」，AppSettings.showHomeCards 的
    * 运行时镜像）：false 时头部条目 2（快捷卡行）不渲染，chips 触栏翻转阈值
-   * 经 tabsFlipVp 同步收缩；@Watch 在阈值变化后重同步 STORE_HOME_CHIPS_ACTIVE
+   * 经 tabsFlipVp 同步收缩；@SyncMonitor 在阈值变化后重同步 STORE_HOME_CHIPS_ACTIVE
    *（设置页切换时本页在后台，scroller 单例仍可读，按最近偏移立即校准）。
    */
-  @StorageProp(STORE_SHOW_HOME_CARDS) @Watch('onHomeCardsVisibilityChanged') showHomeCards: boolean = true;
-  @State @Watch('onListSourceChanged') recommend: Track[] = [];
-  /** 网易云热歌榜歌曲（ranking tab）：@Watch → ArrayDataSource reload */
-  @State @Watch('onListSourceChanged') hotSongs: NeteaseHotSong[] = [];
-  @State @Watch('onListSourceChanged') center: Track[] = [];
-  /** 网易云热门歌单（netease tab 网格）：同款 @Watch → ArrayDataSource reload */
-  @State @Watch('onListSourceChanged') neteasePlaylists: NeteasePlaylistSummary[] = [];
+  @Computed get showHomeCards(): boolean {
+    return this.settings.showHomeCardsOn;
+  }
+
+  @Local recommend: Track[] = [];
+  /** 网易云热歌榜歌曲（ranking tab） */
+  @Local hotSongs: NeteaseHotSong[] = [];
+  @Local center: Track[] = [];
+  /** 网易云热门歌单（netease tab 网格） */
+  @Local neteasePlaylists: NeteasePlaylistSummary[] = [];
   // ===== 列表数据源（LazyForEach 渲染）=====
-  // 三 tab 数组都挂 @Watch('onListSourceChanged')：整表替换与 push 追加都会触发
-  // （V1 数组代理拦截 push），对应 ArrayDataSource 整表 reload + 行数据源
-  // sync。reload 语义与 tab 数据流天然匹配：刷新必是整表换源；翻页 push 时
+  // 三 tab 数组 + 热门歌单都挂 @SyncMonitor（onXxxSourceChanged）：整表替换
+  // 对应 ArrayDataSource 整表 reload + 行数据源 sync。reload 语义与 tab 数据
+  // 流天然匹配：刷新必是整表换源；翻页追加同样走整表重赋值（V2 观测口径），
   // LazyForEach 只重建可视区，代价可控。
   // 行数据源（RowOf N 槽）：列数随窗口宽动态（onColumnsChanged setColumns+sync，
   // 平板横屏 3~4 列铺满，手机/折叠屏落回 2 列现值）。
@@ -376,47 +404,55 @@ export struct HomePage {
   /** 诊断用实例号（aboutToAppear 分配） */
   private pageId: number = 0;
   /** 推荐位待完成的数据源数量（热门 + 推荐两个源并行，互不影响） */
-  @State recommendPending: number = 0;
+  @Local recommendPending: number = 0;
   /** 热歌榜首屏加载中（首次切 tab / 下拉刷新 / 空态重试） */
-  @State loadingHotChart: boolean = false;
+  @Local loadingHotChart: boolean = false;
   /** 音乐中心待完成的数据源数量（综合榜 + 新歌榜并行，互不影响） */
-  @State centerPending: number = 0;
+  @Local centerPending: number = 0;
   /**
    * 快捷卡行数据（见 HomeQuickCards）：
    * 最近播放全量（点播放按钮 = playAll 整表）+ 已加入首页的歌单卡（加入顺序）。
    * 刷新走 STORE_LIBRARY_REV（Tabs 常驻铁律）：播放新歌 / 歌单增删 / ⋯ 菜单
    * 「加入首页 / 移出首页」都会 bump 它。
    */
-  @StorageLink(STORE_LIBRARY_REV) @Watch('onLibraryRevChanged') libraryRev: number = 0;
-  @State recentTracks: Track[] = [];
-  @State cardPlaylists: Playlist[] = [];
+  @Computed get libraryRev(): number {
+    return this.signals.libraryRev;
+  }
+
+  @Local recentTracks: Track[] = [];
+  @Local cardPlaylists: Playlist[] = [];
   /**
    * 快捷卡 UP 订阅投稿数缓存（upMid → archiveCount，0 = 未知）：
    * 订阅卡副题「N 个投稿」的 N 优先取它，未知回退歌单已落库曲目数
    * （口径与歌单页 subLineOf 一致）。getUpSpaceCache 只读本地缓存，不联网。
    */
-  @State upArchiveCounts: Map<string, number> = new Map();
+  @Local upArchiveCounts: Map<string, number> = new Map();
   /**
    * 「+」卡选择器（快捷卡行末尾添加卡）：官方 CustomContentDialog 标准
    * 弹窗（addCardPickerController）。候选 = 未加入首页的歌单（与歌单页
    * getPlaylists 同口径，含订阅歌单）。
    */
-  @State addCandidates: Playlist[] = [];
+  @Local addCandidates: Playlist[] = [];
   /**
    * 「更换首页歌单」选择器（歌单卡长按菜单「更换歌单」入口）：候选同
    * 「+」卡口径（未加入首页的歌单），选中走 HomeCardStore.replaceHomePlaylist
    * 原位替换（卡片位置不变）。
    */
-  @State replaceCandidates: Playlist[] = [];
+  @Local replaceCandidates: Playlist[] = [];
   /** 被更换的原歌单（打开选择器时定格；null = 不在选择流程中） */
-  @State replaceFromPlaylist: Playlist | null = null;
+  @Local replaceFromPlaylist: Playlist | null = null;
   /** 底部安全区高度（vp）：根容器不再统一避让，列表末尾让位要自己叠上这一份 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
+
   /**
    * 状态栏高度（vp）：顶部占位 / 骨架 / 空态让位公式都用它，
    * 材质从 y=0 铺起覆盖状态栏。
    */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /**
    * 顶栏渐变模糊层进度更新器：onDidScroll / onScrollStop
    * 命令式驱动（不标 @State，滚动高频回调零重建），见 syncTopBlurProgress。
@@ -424,33 +460,52 @@ export struct HomePage {
   private topBlurUpdater: TopBlurProgressUpdater = new TopBlurProgressUpdater();
   /**
    * 网络恢复重试信号（Index 的 watchNetwork 在「断过又恢复」时递增）。
-   * @StorageProp 单向只读 —— 页面不改它，只借 @Watch 收通知。
+   * 只读镜像 —— 页面不改它，只借 @SyncMonitor 收通知。
    */
-  @StorageProp(STORE_NET_RETRY_REV) @Watch('onNetRetry') netRetryRev: number = 0;
+  @Computed get netRetryRev(): number {
+    return this.signals.netRetryRev;
+  }
+
   /**
-   * 首页筛选规则版本号（HomeFeedFilterStore 写入）。@StorageProp 单向只读：
-   * 设置页保存 / 快捷屏蔽后 bump，本页 @Watch 从 recommendRaw 重滤推荐列表
+   * 首页筛选规则版本号（HomeFeedFilterStore 写入）。只读镜像：
+   * 设置页保存 / 快捷屏蔽后 bump，本页 @SyncMonitor 从 recommendRaw 重滤推荐列表
    * （纯客户端过滤，不发网络请求）。
    */
-  @StorageProp(STORE_FEED_FILTER_REV) @Watch('onFeedFilterRevChanged') feedFilterRev: number = 0;
+  @Computed get feedFilterRev(): number {
+    return this.signals.feedFilterRev;
+  }
+
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中，见 build 里的 constraintSize */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) @Watch('onColumnsChanged') currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时条目多列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) @Watch('onColumnsChanged') isLandscape: boolean = false;
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
+
   /**
    * 窗口宽（vp，Index 常驻回写）：平板横屏按它反推行数（2~4 列长条 / 2~6 卡网格）
-   * 与铺满上限；@StorageProp 初值同步不触发 @Watch，aboutToAppear 显式补一次。
+   * 与铺满上限；初值同步不触发 @SyncMonitor，aboutToAppear 显式补一次。
    */
-  @StorageProp(STORE_WINDOW_WIDTH_VP) @Watch('onColumnsChanged') windowWidthVp: number = 0;
+  @Computed get windowWidthVp(): number {
+    return this.layout.windowWidthVp;
+  }
+
   /**
    * 窗口高（vp，Index 常驻回写）：弹窗正文列表的高度上限在矮窗口
    * （Pura X 折叠外屏 326×326 等）按窗口高 90% 收口防截断，
    * 见 dialogBodyMaxHeightVp。
    */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
+  @Computed get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
 
   /** 条目展示（外观设置「条目展示」）：长条（默认）/ 大封面双列网格 */
-  @StorageProp(STORE_ITEM_DISPLAY_STYLE) @Watch('onColumnsChanged') itemDisplay: string = ITEM_DISPLAY_LIST;
+  @Computed get itemDisplay(): string {
+    return this.settings.itemDisplayStyle;
+  }
 
   /**
    * 大封面模式：三页签（推荐 / 排行榜 / 音乐中心）的封面类视频条目配对成
@@ -462,11 +517,16 @@ export struct HomePage {
     return this.itemDisplay === ITEM_DISPLAY_GRID;
   }
 
+  /** 16:9 长条卡片模式（长条型布局，TrackItem 内部切宽卡片） */
+  private isWide(): boolean {
+    return this.itemDisplay === ITEM_DISPLAY_WIDE;
+  }
+
   // ── 动态列数状态（平板横屏铺满改造）──
   /** 长条行列数（TwoColumnLayout.listColumns 反推，非两列态 1） */
-  @State listCols: number = 1;
+  @Local listCols: number = 1;
   /** 网格卡列数（TwoColumnLayout.gridColumns 反推，非两列态仍 2——竖屏网格本就双列） */
-  @State gridCols: number = 2;
+  @Local gridCols: number = 2;
   /** 行数据源当前生效列数缓存：与重算值不同才 setColumns+sync（防 @Watch 抖动重载） */
   private activeCols: number = 2;
 
@@ -476,10 +536,20 @@ export struct HomePage {
   }
 
   /**
-   * 列数联动（@Watch：断点 / 横竖屏 / 窗口宽 / 展示样式变化）：
+   * 列数联动入口（@SyncMonitor 四源一出口：断点 / 横竖屏 / 窗口宽 / 展示样式
+   * 变化）：转发私有 onColumnsChanged 重算列数并联动行数据源。
+   * 初算由 aboutToAppear 直调 onColumnsChanged（@SyncMonitor 不响应初始化）。
+   */
+  @SyncMonitor('currentBreakpoint', 'isLandscape', 'windowWidthVp', 'itemDisplay')
+  onLayoutInputsChanged(m: IMonitor): void {
+    this.onColumnsChanged();
+  }
+
+  /**
+   * 列数联动（断点 / 横竖屏 / 窗口宽 / 展示样式变化）：
    * 重算长条与网格列数，行数据源列数变化时 setColumns + sync
    * （漏 sync 会出现 totalCount 与渲染数不一致的空白/重叠）。
-   * aboutToAppear 显式补一次（@StorageProp 初值同步不触发 @Watch）。
+   * aboutToAppear 显式补一次（初值同步不触发 @SyncMonitor）。
    */
   private onColumnsChanged(): void {
     this.listCols = TwoColumnLayout.listColumns(this.currentBreakpoint, this.isLandscape, this.windowWidthVp);
@@ -499,19 +569,19 @@ export struct HomePage {
     this.neteaseRows.sync();
   }
 
-  /** Refresh 组件的转圈状态（$$ 双向绑定，干完活必须落回 false 才会收起） */
-  @State refreshing: boolean = false;
+  /** Refresh 组件的转圈状态（!! 双向绑定，干完活必须落回 false 才会收起） */
+  @Local refreshing: boolean = false;
   /** 加载更多进行中（同一时刻只允许一个 tab 在加载） */
-  @State loadingMore: boolean = false;
+  @Local loadingMore: boolean = false;
   /** 推荐流还有没有下一页（feed 返回 0 条或整页重复即到底） */
-  @State recommendHasMore: boolean = true;
+  @Local recommendHasMore: boolean = true;
   /** 音乐中心还有没有下一页（综合榜某页返回 0 条即到底） */
-  @State centerHasMore: boolean = true;
+  @Local centerHasMore: boolean = true;
   // ===== 网易云热门歌单（netease tab）=====
   /** 首屏加载中（首次切 tab / 下拉刷新 / 空态重试） */
-  @State loadingNetease: boolean = false;
+  @Local loadingNetease: boolean = false;
   /** 热门歌单还有没有下一页（接口 more 字段 + 整页去重后无新增即到底） */
-  @State neteaseHasMore: boolean = true;
+  @Local neteaseHasMore: boolean = true;
   /** 分页游标（0 起，下一页 += 本页原始条数） */
   private neteaseOffset: number = 0;
   /** 首次加载已成功过（幂等闸门：切走再切回不重拉，空态重试 / 下拉刷新除外） */
@@ -525,13 +595,13 @@ export struct HomePage {
    *   · 收尾 —— Done 后 250ms 淡出，动画放完再摘节点（句柄兜底回收）。
    */
   /** 刷新头骨架是否渲染（双骨架闸门：整屏骨架在场时必须为 false） */
-  @State showPullSkeleton: boolean = false;
+  @Local showPullSkeleton: boolean = false;
   /** 当前下拉偏移（vp）：onOffsetChange 每帧回写，只写状态、无副作用 */
-  @State pullOffset: number = 0;
+  @Local pullOffset: number = 0;
   /** 刷新头骨架透明度 ＝ 下拉进度（0..1，跟手不套 animateTo） */
-  @State pullSkelOpacity: number = 0;
+  @Local pullSkelOpacity: number = 0;
   /** 刷新头骨架纵移（vp）：下拉时从上方 12vp 落位 */
-  @State pullSkelOffsetY: number = PULL_SKELETON_SETTLE_VP;
+  @Local pullSkelOffsetY: number = PULL_SKELETON_SETTLE_VP;
   /** Done 后骨架淡出的收尾句柄（照 PlayButtonComponent 的定时器回收模式） */
   private pullFadeTimer: number = -1;
   /** 下拉刷新区占位：ComponentContent 构造依赖 UIContext，属性初始化时未就绪，aboutToAppear 里建 */
@@ -552,13 +622,16 @@ export struct HomePage {
   /** 正在匹配播放的行下标（-1 = 空闲；单飞互斥防 B 站搜索风控，行尾转圈反馈） */
   /**
    * 热歌榜「匹配中」榜位（playHotSongAt 单飞互斥，-1 = 无）。
-   * 刻意走 AppStorage（@StorageLink）而非页内 @State：HotSongRow 已抽成
-   * @Reusable 子组件，LazyForEach 不会因本页状态变化重跑 itemGenerator，
-   * 子组件靠 @StorageProp(STORE_HOT_MATCHING_INDEX) 自订阅即时跟随。
+   * 刻意走 AppStorage（MainUiState.hotChartMatchingIndex 域类镜像）而非页内
+   * @Local：HotSongRow 已抽成独立子组件，LazyForEach 不会因本页状态变化重跑
+   * itemGenerator，子组件靠 hotChartMatchingIndex 自订阅即时跟随；本页回写
+   * 走 AppStorage.setOrCreate（StoreSync 自动镜像回域类）。
    */
-  @StorageLink(STORE_HOT_MATCHING_INDEX) matchingIndex: number = -1;
+  @Computed get matchingIndex(): number {
+    return this.mainUi.hotChartMatchingIndex;
+  }
   /** 热歌榜「播放全部」首曲匹配进行中（CTA 图标位转 LoadingProgress，防连点） */
-  @State hotChartPlayAllPending: boolean = false;
+  @Local hotChartPlayAllPending: boolean = false;
   /**
    * 推荐位首屏双源暂存（热门 / 推荐流）：与 centerNewTracks/centerHotTracks 同款
    * staging 模式 —— 各自落定后由 settleRecommend 按固定顺序合成整表替换，
@@ -576,7 +649,7 @@ export struct HomePage {
   /** 已编译筛选产物缓存（rev 变更时置空重编译；引擎另有 JSON 签名缓存兜底） */
   private feedFilterCompiled: CompiledFeedFilter | null = null;
   /** 快捷「屏蔽标题关键词」对话框：预填关键词（用户可改短 / 改成正则） */
-  @State quickBlockKeyword: string = '';
+  @Local quickBlockKeyword: string = '';
   /** 快捷「屏蔽标题关键词」目标曲目（打开对话框时定格，null = 不在流程中） */
   private quickTitleBlockTrack: Track | null = null;
   /**
@@ -614,12 +687,12 @@ export struct HomePage {
    */
   private chipsActive: boolean = true;
 
-  @State playlistOptions: Playlist[] = [];
-  @State pickerTrack: Track | null = null;
+  @Local playlistOptions: Playlist[] = [];
+  @Local pickerTrack: Track | null = null;
 
   /** 「保存合集为歌单」：展开成功后让用户确认歌单名（默认取音频标题） */
-  @State collectionName: string = '';
-  @State pendingCollectionTracks: Track[] = [];
+  @Local collectionName: string = '';
+  @Local pendingCollectionTracks: Track[] = [];
   /**
    * 「保存合集为歌单」对话框：CustomContentDialog 标准对话框，走
    * CustomDialogController，绝不走 promptAction —— 崩溃史见
@@ -638,9 +711,33 @@ export struct HomePage {
   /** 「更换首页歌单」弹窗：同上，官方 CustomContentDialog 标准对话框 */
   private replaceCardPickerController: CustomDialogController | undefined = undefined;
 
+  /** 推荐列表变化（@SyncMonitor 入口，V2）：分发到 onListSourceChanged */
+  @SyncMonitor('recommend')
+  onRecommendSourceChanged(m: IMonitor): void {
+    this.onListSourceChanged('recommend');
+  }
+
+  /** 热歌榜变化（@SyncMonitor 入口，V2）：分发到 onListSourceChanged */
+  @SyncMonitor('hotSongs')
+  onHotSongsSourceChanged(m: IMonitor): void {
+    this.onListSourceChanged('hotSongs');
+  }
+
+  /** 音乐中心变化（@SyncMonitor 入口，V2）：分发到 onListSourceChanged */
+  @SyncMonitor('center')
+  onCenterSourceChanged(m: IMonitor): void {
+    this.onListSourceChanged('center');
+  }
+
+  /** 热门歌单变化（@SyncMonitor 入口，V2）：分发到 onListSourceChanged */
+  @SyncMonitor('neteasePlaylists')
+  onNeteasePlaylistsSourceChanged(m: IMonitor): void {
+    this.onListSourceChanged('neteasePlaylists');
+  }
+
   /**
-   * 列表数组变化（@Watch 携带属性名）：同步对应数据源。
-   * 初始赋值不触发 @Watch，会话恢复场景由 syncAllListSources（aboutToAppear）兜底。
+   * 列表数组变化（@SyncMonitor 携带属性名）：同步对应数据源。
+   * 初始赋值不触发 @SyncMonitor，会话恢复场景由 syncAllListSources（aboutToAppear）兜底。
    */
   private onListSourceChanged(propName: string): void {
     if (propName === 'recommend') {
@@ -675,12 +772,14 @@ export struct HomePage {
    */
   private normalizeTab(): void {
     if (this.tab !== 'recommend' && this.tab !== 'ranking' && this.tab !== 'center' && this.tab !== 'netease') {
-      this.tab = 'recommend';
+      // V2：tab 是 @Computed 只读镜像，回写走 AppStorage（StoreSync 自动镜像回域类）
+      AppStorage.setOrCreate(STORE_SEARCH_TAB, 'recommend');
     }
   }
 
-  /** tab 切换（chip 点击写 STORE_SEARCH_TAB → @Watch）：热歌榜 / 热门歌单懒加载触发点 */
-  private onTabChanged(): void {
+  /** tab 切换（chip 点击写 STORE_SEARCH_TAB → @SyncMonitor）：热歌榜 / 热门歌单懒加载触发点 */
+  @SyncMonitor('tab')
+  onTabChanged(m: IMonitor): void {
     this.maybeLoadHotChart();
     this.maybeLoadNetease();
   }
@@ -771,8 +870,9 @@ export struct HomePage {
       });
   }
 
-  /** 媒体库 / 首页歌单卡变更信号：快捷卡行重灌（幂等内存快照读，无 IO） */
-  onLibraryRevChanged(): void {
+  /** 媒体库 / 首页歌单卡变更信号（@SyncMonitor）：快捷卡行重灌（幂等内存快照读，无 IO） */
+  @SyncMonitor('libraryRev')
+  onLibraryRevChanged(m: IMonitor): void {
     this.refreshQuickCards();
   }
 
@@ -1013,11 +1113,12 @@ export struct HomePage {
   }
 
   /**
-   * 快捷卡显隐翻转（@Watch）：阈值随卡行增删变化后按当前滚动位置重同步
+   * 快捷卡显隐翻转（@SyncMonitor）：阈值随卡行增删变化后按当前滚动位置重同步
    * STORE_HOME_CHIPS_ACTIVE —— 列表停在中间偏移时（8+56 < y < 248 区间）
    * 不重同步会出现图标状态与真实位置错位。syncEntryActive 不受卡行影响。
    */
-  private onHomeCardsVisibilityChanged(): void {
+  @SyncMonitor('showHomeCards')
+  onHomeCardsVisibilityChanged(m: IMonitor): void {
     this.syncChipsActive();
   }
 
@@ -1119,10 +1220,17 @@ export struct HomePage {
     this.loadHomeData(this.cacheAppliedAny);
   }
 
-  private resetRecommend(): void {
+  /**
+   * @param keepFreshIdx 保留 feed 游标不重置（下拉刷新用：游标跨刷新顺延，
+   *   每次 refreshRecommend 取下一批 fresh_idx，保证整表换一批新内容）；
+   *   默认 false = 重置为 1（启动 / 静默校验路径，从推荐流第一页开始）。
+   */
+  private resetRecommend(keepFreshIdx: boolean = false): void {
     this.recommend = [];
     this.recommendRaw = [];
-    this.recommendFreshIdx = 1;
+    if (!keepFreshIdx) {
+      this.recommendFreshIdx = 1;
+    }
     this.recommendHasMore = true;
     // 先预置为 2（热门 + 推荐），避免首帧渲染时因计数为 0 闪一下"暂无数据"
     this.recommendPending = 2;
@@ -1145,9 +1253,13 @@ export struct HomePage {
     this.loadRecommended();
   }
 
-  private async loadPopular(): Promise<void> {
+  /**
+   * @param pn popular 榜页码（默认 1：启动首屏 / 静默校验取第 1 页）；
+   *   下拉刷新传随机页 —— 同参数返回同页内容，换页取数刷新才有新条目。
+   */
+  private async loadPopular(pn: number = 1): Promise<void> {
     try {
-      const pop: PopularVideo[] = await BilibiliApi.getPopularVideos(10, 1);
+      const pop: PopularVideo[] = await BilibiliApi.getPopularVideos(10, pn);
       this.recommendHotTracks = pop.map(mapPopular);
     } catch (e) {
       console.error(`loadPopular failed: ${JSON.stringify(e)}`);
@@ -1166,6 +1278,27 @@ export struct HomePage {
     } catch (e) {
       // 该接口在缺少 buvid Cookie 时会返回 HTTP 412；此处失败不影响同行热门数据
       console.error(`loadRecommended failed: ${JSON.stringify(e)}`);
+      this.noteStartupLoadFail();
+    } finally {
+      this.recommendPending = this.recommendPending - 1;
+      this.settleRecommend();
+      this.noteStartupSettled();
+    }
+  }
+
+  /**
+   * 下拉刷新的推荐流源：走 feed/fresh_idx 通道。
+   * 首屏 top/rcmd 接口重复调用返回完全相同的一批（按 buvid 缓存），
+   * 不能支撑「刷新换新内容」；feed 通道每换一个 fresh_idx 下发一批新内容
+   * （实测 1/2/3 三批几乎零重叠）。成功后推进游标，后续上拉加载从 idx+1 顺延。
+   */
+  private async loadRecommendedFeedPage(idx: number): Promise<void> {
+    try {
+      const feed: PopularVideo[] = await BilibiliApi.getRecommendedFeed(idx, RECOMMEND_FEED_PS);
+      this.recommendFeedTracks = feed.map(mapPopular);
+      this.recommendFreshIdx = idx;
+    } catch (e) {
+      console.error(`loadRecommendedFeedPage failed: ${JSON.stringify(e)}`);
       this.noteStartupLoadFail();
     } finally {
       this.recommendPending = this.recommendPending - 1;
@@ -1208,8 +1341,9 @@ export struct HomePage {
     this.recommend = applyFeedFilter(this.recommendRaw, this.ensureFilterCompiled());
   }
 
-  /** 筛选规则版本号变化（设置页保存 / 快捷屏蔽 / store 装载补发）：丢缓存重滤 */
-  private onFeedFilterRevChanged(): void {
+  /** 筛选规则版本号变化（@SyncMonitor：设置页保存 / 快捷屏蔽 / store 装载补发）：丢缓存重滤 */
+  @SyncMonitor('feedFilterRev')
+  onFeedFilterRevChanged(m: IMonitor): void {
     this.feedFilterCompiled = null;
     this.refilterRecommend();
     // 规则收紧后列表可能骤减：筛选开启且不足时静默补页（规则全关时守卫自动短路）
@@ -1262,8 +1396,9 @@ export struct HomePage {
   private revealMoreHotSongs(): void {
     const from: number = this.hotSongs.length;
     const next: number = Math.min(from + HOT_CHART_PAGE_SIZE, this.hotChartAll.length);
-    for (let i = from; i < next; i++) {
-      this.hotSongs.push(this.hotChartAll[i]);
+    if (next > from) {
+      // V2：整表重赋值触发 @SyncMonitor（与 V1 push 触发 @Watch 语义等价，整表 reload）
+      this.hotSongs = this.hotSongs.concat(this.hotChartAll.slice(from, next));
     }
   }
 
@@ -1285,7 +1420,7 @@ export struct HomePage {
       artist: song.artist,
       durationSec: song.durationSec
     };
-    this.matchingIndex = index;
+    AppStorage.setOrCreate(STORE_HOT_MATCHING_INDEX, index);
     try {
       const track = await matchSongForPlayback(target);
       if (track === null) {
@@ -1298,7 +1433,7 @@ export struct HomePage {
       console.error(`hot chart play match failed: ${detail}`);
       this.toast('匹配失败，请稍后再试', 2200);
     } finally {
-      this.matchingIndex = -1;
+      AppStorage.setOrCreate(STORE_HOT_MATCHING_INDEX, -1);
     }
   }
 
@@ -1466,14 +1601,14 @@ export struct HomePage {
     }
   }
 
-  /**
-   * 网络恢复自动重试（Index 发信号）：
+  /** 网络恢复自动重试（@SyncMonitor，Index 发信号）：
    *   · 空态场景（原行为）：tab 加载失败后停在「暂无数据」—— 只重载当前 tab；
    *   · 缓存兜底场景（新增）：缓存在场 / 启动时离线跳过了联网 —— 静默校验
    *     三源（loadHomeData(true)，成功即替换并更新缓存），覆盖「启动即离线，
    *     netLost 从未触发，恢复后必须有人补拉」的盲区。
    */
-  private onNetRetry(): void {
+  @SyncMonitor('netRetryRev')
+  onNetRetry(m: IMonitor): void {
     // initHomeFeed 未跑完时信号先到（如「注册瞬间的 available」）：缓存还在读，
     // 不抢跑 —— 否则会和 initHomeFeed 的联网分支双拉同一批请求。
     if (!this.homeFeedInitDone) {
@@ -1551,11 +1686,24 @@ export struct HomePage {
     }
   }
 
+  /**
+   * 推荐位下拉刷新：整表换一批。
+   *   · 推荐流源走 feed 通道（游标顺延不重置，见 loadRecommendedFeedPage）——
+   *     首屏 top/rcmd 重复调用返回同一批，拿它刷新用户看到的永远是原内容；
+   *   · 热门源随机换页（popular 同参数返回同页内容，换页才有新条目）；
+   *   · 双源皆空 = 全部失败：列表已被 reset 清空，settle 守卫不再回填，
+   *     此处 toast 兜底（原先是纯静默），空态「点击重试」可恢复。
+   */
   private async refreshRecommend(): Promise<void> {
-    this.resetRecommend();
+    const nextIdx: number = this.recommendFreshIdx + 1;
+    this.resetRecommend(true);
+    const pn: number = 1 + Math.floor(Math.random() * (POPULAR_REFRESH_RANDOM_PAGES - 1));
     try {
-      await this.loadPopular();
-      await this.loadRecommended();
+      await this.loadPopular(pn);
+      await this.loadRecommendedFeedPage(nextIdx);
+      if (this.recommendRaw.length === 0) {
+        this.toast('刷新失败，请检查网络后重试', 2000);
+      }
     } finally {
       this.refreshing = false;
     }
@@ -1753,9 +1901,10 @@ export struct HomePage {
       const list: MusicCenterItem[] =
         await BilibiliApi.getMusicComprehensiveRank(CENTER_PAGE_SIZE, next);
       const before: number = this.center.length;
-      // 按 id 去重后增量 push（分页可能跨页重复）。
+      // 按 id 去重后增量合并（分页可能跨页重复）。
       const fresh: Track[] = mapMusicCenterList(list);
       const seen: Set<string> = new Set<string>();
+      const added: Track[] = [];
       for (let i = 0; i < this.center.length; i++) {
         seen.add(this.center[i].id);
       }
@@ -1763,8 +1912,12 @@ export struct HomePage {
         const t: Track = fresh[i];
         if (!seen.has(t.id)) {
           seen.add(t.id);
-          this.center.push(t);
+          added.push(t);
         }
+      }
+      if (added.length > 0) {
+        // V2：整表重赋值触发 @SyncMonitor（与 V1 push 触发 @Watch 语义等价，整表 reload）
+        this.center = this.center.concat(added);
       }
       this.centerPage = next;
       if (list.length === 0 || this.center.length === before) {
@@ -2005,6 +2158,8 @@ export struct HomePage {
       normal: { .backgroundColor($r('app.color.bg_card')) }
     })
     .onClick((): void => {
+      // 普通横滑转场（不带 SearchLongTakeParam）；一镜到底 morph
+      // 仅保留给标题栏右上搜索按钮入口。
       NavStackHolder.push('Search', undefined);
     })
   }
@@ -2670,6 +2825,7 @@ export struct HomePage {
             TrackItem({
                track: slot,
                entranceIndex: rowIndex * this.rowColumns() + slotIndex,
+               inlineCard: this.isWide(),
                onPlay: (tr: Track): void => {
                  // 先查后分流：多 P 合集跳合集详情页，单曲回落直接播放
                  openCollectionOrPlay(tr, this.player);
@@ -2686,8 +2842,8 @@ export struct HomePage {
     }
     .width('100%')
     .padding({
-      left: this.isGrid() ? GRID_EDGE_PADDING_VP : 0,
-      right: this.isGrid() ? GRID_EDGE_PADDING_VP : 0
+      left: this.isGrid() ? GRID_EDGE_PADDING_VP : (this.isWide() ? ITEM_WIDE_CARD_EDGE : 0),
+      right: this.isGrid() ? GRID_EDGE_PADDING_VP : (this.isWide() ? ITEM_WIDE_CARD_EDGE : 0)
     })
     // Top 对齐：网格路径卡高随标题行数浮动，
     // Row 默认 Center 会把矮卡垂直居中 → 左右封面错位；网格 Top 让封面严格
@@ -2701,7 +2857,7 @@ export struct HomePage {
    * （TrackCard ↔ TrackItem），防 LazyForEach 缓存行内容陈旧。
    */
   private rowKeyOf(row: RowOf<Track>): string {
-    let key: string = this.isGrid() ? 'g' : 'l';
+    let key: string = this.isGrid() ? 'g' : (this.isWide() ? 'w' : 'l');
     for (let i = 0; i < row.slots.length; i++) {
       const s: Track | null = row.slots[i];
       key += `|${s !== null ? s.id : 'x'}`;
@@ -2715,7 +2871,7 @@ export struct HomePage {
    * 强制重建行内组件，防 LazyForEach 缓存行内容陈旧）。
    */
   private neteaseRowKeyOf(row: RowOf<NeteasePlaylistSummary>): string {
-    let key: string = this.isGrid() ? 'npg' : 'npl';
+    let key: string = this.isGrid() ? 'npg' : (this.isWide() ? 'npw' : 'npl');
     for (let i = 0; i < row.slots.length; i++) {
       const s: NeteasePlaylistSummary | null = row.slots[i];
       key += `|${s !== null ? s.id : 'x'}`;
@@ -2745,9 +2901,15 @@ export struct HomePage {
           }
         } else {
           if (slot !== null) {
-            NeteasePlaylistRow({ summary: slot })
-              .layoutWeight(1)
-              .margin({ left: slotIndex > 0 ? TWO_COL_GAP_VP : 0 })
+            if (this.isWide()) {
+              NeteasePlaylistWideCard({ summary: slot, inlineCard: true })
+                .layoutWeight(1)
+                .margin({ left: slotIndex > 0 ? TWO_COL_GAP_VP : 0 })
+            } else {
+              NeteasePlaylistRow({ summary: slot })
+                .layoutWeight(1)
+                .margin({ left: slotIndex > 0 ? TWO_COL_GAP_VP : 0 })
+            }
           } else {
             Blank().layoutWeight(1)
           }
@@ -2756,8 +2918,8 @@ export struct HomePage {
     }
     .width('100%')
     .padding({
-      left: this.isGrid() ? GRID_EDGE_PADDING_VP : 0,
-      right: this.isGrid() ? GRID_EDGE_PADDING_VP : 0
+      left: this.isGrid() ? GRID_EDGE_PADDING_VP : (this.isWide() ? ITEM_WIDE_CARD_EDGE : 0),
+      right: this.isGrid() ? GRID_EDGE_PADDING_VP : (this.isWide() ? ITEM_WIDE_CARD_EDGE : 0)
     })
     // Top 对齐口径同 TrackColumnsRow：网格卡高随标题行数浮动，Top 让封面
     // 严格同高起步；长条多列保持默认 Center。
@@ -2772,7 +2934,7 @@ export struct HomePage {
         // 下拉刷新 + 上拉加载更多都挂在 List 上：
         // Refresh 只包住列表（入口搜索框 / chips 随内容滚动、不参与下拉独立手势）。
         Refresh({
-          refreshing: $$this.refreshing,
+          refreshing: this.refreshing!!,
           refreshingContent: this.refreshPlaceholder !== null ? this.refreshPlaceholder : undefined
         }) {
           List({ scroller: TabScrollerHolder.home }) {
@@ -3023,10 +3185,14 @@ export struct HomePage {
                   this.neteaseSource,
                   (p: NeteasePlaylistSummary, index: number): void => {
                     ListItem() {
-                      NeteasePlaylistRow({ summary: p })
+                      if (this.isWide()) {
+                        NeteasePlaylistWideCard({ summary: p })
+                      } else {
+                        NeteasePlaylistRow({ summary: p })
+                      }
                     }
                   },
-                  (p: NeteasePlaylistSummary): string => p.id
+                  (p: NeteasePlaylistSummary): string => `${this.isWide() ? 'w_' : ''}${p.id}`
                 )
               }
             }

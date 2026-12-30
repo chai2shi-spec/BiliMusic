@@ -14,7 +14,19 @@
  * 由 onAppear 里的显式 animateTo 驱动（带 delay），播一次即止。
  */
 
-import { STORE_THEME_SURFACE } from '../common/Constants';
+import { ThemeState } from '../common/state/ThemeState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
+import { ITEM_DISPLAY_WIDE } from '../model/MusicModels';
+import {
+  ITEM_WIDE_CARD_RADIUS,
+  ITEM_WIDE_COVER_W,
+  ITEM_WIDE_COVER_H,
+  ITEM_WIDE_CARD_EDGE,
+  ITEM_WIDE_CARD_GAP,
+  ITEM_WIDE_CARD_BORDER_WIDTH,
+  ITEM_WIDE_INFO_LEFT,
+  ITEM_WIDE_CARD_MIN_H
+} from '../common/constants/ItemWideCardTokens';
 
 /** ── 入场错峰（仅首屏 ≤6 条参与，第 7 条起直接出现）── */
 /** 入场起始位移（vp）：8vp 上浮 */
@@ -26,20 +38,32 @@ const SKEL_ENTER_STAGGER_MS: number = 70;
 /** 参与错峰的条数上限 */
 const SKEL_ENTER_MAX_ITEMS: number = 6;
 
-@Component
+@ComponentV2
 export struct SkeletonTrackItem {
+  theme: ThemeState = ThemeState.instance();
+  /** UI 设置（V2 域类订阅）：条目展示 = 16:9长条时切 16:9 卡片骨架 */
+  uiSettings: UiSettingsState = UiSettingsState.instance();
   /**
-   * 在父列表 ForEach 里的下标，仅用于计算错峰延迟（普通成员，挂载时定值即可）：
+   * 在父列表 ForEach 里的下标，仅用于计算错峰延迟（@Param，挂载时定值即可）：
    * 前 SKEL_ENTER_MAX_ITEMS 条做「下移 8vp + 淡入」错峰，其余直接出现——
    * 否则长列表滚到底部时新出现的骨架还在逐条错峰。默认 0 兼容不传下标的调用方。
    * -1 = 不播入场（下拉刷新头专用：显隐节奏由刷新状态机自己管，纯静态）。
    */
-  index: number = 0;
+  @Param index: number = 0;
   /** 入场位移 / 透明度：onAppear 里显式 animateTo 驱动（带 delay） */
-  @State enterOffsetY: number = 0;
-  @State enterOpacity: number = 1;
+  @Local enterOffsetY: number = 0;
+  @Local enterOpacity: number = 1;
   /** 主题色浅底：占位条颜色跟随切色刷新 */
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+
+  /** 是否 16:9 长条卡片模式（外观设置「条目展示」= 16:9长条） */
+  @Computed
+  get isWideCard(): boolean {
+    return this.uiSettings.itemDisplayStyle === ITEM_DISPLAY_WIDE;
+  }
 
   aboutToAppear(): void {
     if (this.index >= 0 && this.index < SKEL_ENTER_MAX_ITEMS) {
@@ -49,6 +73,16 @@ export struct SkeletonTrackItem {
   }
 
   build() {
+    if (this.isWideCard) {
+      this.wideBody()
+    } else {
+      this.listBody()
+    }
+  }
+
+  /** 普通长条骨架：64 圆角封面 + 双标题条 + 副标题条（原形态） */
+  @Builder
+  listBody() {
     // 占位形状：64 圆角封面 + 双标题条 + 副标题条
     // （标题条两条模拟 TrackItem maxLines(2) 的双行标题）
     Row() {
@@ -85,16 +119,73 @@ export struct SkeletonTrackItem {
     .translate({ y: this.enterOffsetY })
     .opacity(this.enterOpacity)
     .onAppear((): void => {
-      if (this.index >= 0 && this.index < SKEL_ENTER_MAX_ITEMS) {
-        this.getUIContext().animateTo({
-          duration: SKEL_ENTER_DURATION_MS,
-          curve: Curve.EaseOut,
-          delay: this.index * SKEL_ENTER_STAGGER_MS
-        }, (): void => {
-          this.enterOffsetY = 0;
-          this.enterOpacity = 1;
-        });
-      }
+      this.playEntrance();
     })
+  }
+
+  /** 16:9 长条卡片骨架：与 TrackItem.wideBody 同构（188×106 占位封面 + 卡片壳） */
+  @Builder
+  wideBody() {
+    Column() {
+      Row() {
+        Row()
+          .width(ITEM_WIDE_COVER_W)
+          .height(ITEM_WIDE_COVER_H)
+          .backgroundColor(this.themeSurface)
+
+        Column({ space: 8 }) {
+          Row()
+            .width('62%')
+            .height(14)
+            .borderRadius(7)
+            .backgroundColor(this.themeSurface)
+          Row()
+            .width('45%')
+            .height(14)
+            .borderRadius(7)
+            .backgroundColor(this.themeSurface)
+          Row()
+            .width('38%')
+            .height(10)
+            .borderRadius(5)
+            .backgroundColor(this.themeSurface)
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .margin({ left: ITEM_WIDE_INFO_LEFT })
+      }
+      .width('100%')
+      .constraintSize({ minHeight: ITEM_WIDE_CARD_MIN_H })
+      .backgroundColor($r('app.color.bg_card'))
+      .borderRadius(ITEM_WIDE_CARD_RADIUS)
+      .clip(true)
+      .border({ width: ITEM_WIDE_CARD_BORDER_WIDTH, color: $r('app.color.bg_divider') })
+    }
+    .width('100%')
+    .padding({
+      left: ITEM_WIDE_CARD_EDGE,
+      right: ITEM_WIDE_CARD_EDGE,
+      top: ITEM_WIDE_CARD_GAP / 2,
+      bottom: ITEM_WIDE_CARD_GAP / 2
+    })
+    .translate({ y: this.enterOffsetY })
+    .opacity(this.enterOpacity)
+    .onAppear((): void => {
+      this.playEntrance();
+    })
+  }
+
+  /** 入场错峰：前 SKEL_ENTER_MAX_ITEMS 条下移淡入，其余直接出现 */
+  private playEntrance(): void {
+    if (this.index >= 0 && this.index < SKEL_ENTER_MAX_ITEMS) {
+      this.getUIContext().animateTo({
+        duration: SKEL_ENTER_DURATION_MS,
+        curve: Curve.EaseOut,
+        delay: this.index * SKEL_ENTER_STAGGER_MS
+      }, (): void => {
+        this.enterOffsetY = 0;
+        this.enterOpacity = 1;
+      });
+    }
   }
 }

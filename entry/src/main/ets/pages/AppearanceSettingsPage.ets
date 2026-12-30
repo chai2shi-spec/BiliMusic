@@ -16,12 +16,6 @@ import common from '@ohos.app.ability.common';
 import { ConfigurationConstant } from '@kit.AbilityKit';
 import {
   CONTENT_END_OFFSET,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_DEEP,
-  STORE_THEME_SURFACE,
-  STORE_THEME_ON,
   STORE_BAR_LAYOUT,
   STORE_PROGRESS_STYLE,
   STORE_PLAYER_CLOSE_ANIM,
@@ -29,9 +23,11 @@ import {
   STORE_ITEM_DISPLAY_STYLE,
   STORE_MINI_BAR_PROGRESS,
   STORE_MINI_BAR_AUTO_EXPAND,
+  STORE_SHOW_HOME_TAB,
   STORE_SHOW_DIARY_TAB,
   STORE_SHOW_SETTINGS_TAB,
   STORE_SHOW_HOME_CARDS,
+  STORE_LITE_MODE,
   STORE_IMMERSIVE_MATERIAL_TIER,
   STORE_FONT_SCALE
 } from '../common/Constants';
@@ -54,6 +50,7 @@ import {
   PLAYER_COVER_STYLE_SQUARE,
   coverStyleLabelOf,
   ITEM_DISPLAY_LIST,
+  ITEM_DISPLAY_WIDE,
   ITEM_DISPLAY_GRID,
   itemDisplayLabelOf,
   IMMERSIVE_TIER_EXQUISITE,
@@ -85,33 +82,48 @@ import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { BarNarrowShell } from '../components/BarNarrowShell';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
 
-@Component
+@ComponentV2
 export struct AppearanceSettingsPage {
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
   /** 状态栏高度（vp）：HDS 标题栏 avoidLayoutSafeArea 后栏顶 = safeTop，内容让位量要含它 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：内容末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中；SM 专属行的显隐判定也用它 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 当前横竖屏（Index 常驻注册写入）：内容列 840 口径取值用 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /**
    * 设置快照。首帧零磁盘读：先默认值占位，aboutToAppear 延后一拍读真值；
    * 开关写入走 AppPreferences.updateSettings（从持久层真值起步，不存在
    * 「默认值被当真值覆盖写盘」的风险）。
    */
-  @State settings: AppSettings = DEFAULT_APP_SETTINGS;
-  /**
-   * 主题色运行时值（EntryAbility 启动发布、本页选色 / 切深浅模式重发布）。
-   * 本页自己的品牌色消费点（开关选中色 / 选色面板选中态描边）跟随它们刷新。
-   */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
+  @Local settings: AppSettings = DEFAULT_APP_SETTINGS;
+  /** 主题色运行时值（EntryAbility 启动发布、本页选色 / 切深浅模式重发布）：开关选中色跟随刷新 */
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /** 底部半屏面板开关（本页只有主题色一种面板） */
-  @State showSheet: boolean = false;
+  @Local showSheet: boolean = false;
   /**
    * 当前弹出的选择菜单行 id（'' = 无）：七行选择卡共用一个状态。
    * 点击卡置 id、菜单 onDisappear 复位（HomeQuickCards 三参 bindMenu 受控版同款）；
@@ -119,7 +131,7 @@ export struct AppearanceSettingsPage {
    * 把刚置上的 B 清掉（否则 B 的菜单刚弹就被关）。
    * 菜单项**选中**时另经 closeMenu() 同步复位（见其注释，防复弹）。
    */
-  @State menuOpen: string = '';
+  @Local menuOpen: string = '';
   /** 滚动控制器：bindToScrollable 绑给 HDS 标题栏，滚动模糊效果依赖此绑定 */
   private pageScroller: Scroller = new Scroller();
 
@@ -132,7 +144,7 @@ export struct AppearanceSettingsPage {
   }
 
   /** 子页转场的横移量（相对页面自身宽度）：转场代理里按 push/pop 方向临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，挂载时 initializeModifier 补上）
@@ -349,9 +361,9 @@ export struct AppearanceSettingsPage {
     this.toast(`封面风格：${coverStyleLabelOf(next)}`, 1500);
   }
 
-  /** 条目展示选择菜单项：长条 / 大封面，当前档尾部 ✓ */
+  /** 条目展示选择菜单项：长条 / 16:9长条 / 大封面，当前档尾部 ✓ */
   private itemDisplayMenuItems(): MenuElement[] {
-    const options: string[] = [ITEM_DISPLAY_LIST, ITEM_DISPLAY_GRID];
+    const options: string[] = [ITEM_DISPLAY_LIST, ITEM_DISPLAY_WIDE, ITEM_DISPLAY_GRID];
     const items: MenuElement[] = [];
     for (const option of options) {
       const label: string = itemDisplayLabelOf(option);
@@ -366,8 +378,9 @@ export struct AppearanceSettingsPage {
   }
 
   /**
-   * 选择条目展示：长条（小封面 + 长标题行，默认）/ 大封面（双列网格、大封面
-   * + 小字标题）。写偏好 + 写 AppStorage 镜像（STORE_ITEM_DISPLAY_STYLE）——
+     * 选择条目展示：长条（小封面 + 长标题行，默认）/ 16:9长条（PiLink 同款
+     * 16:9 全出血封面卡片）/ 大封面（双列网格、大封面 + 小字标题）。写偏好 +
+     * 写 AppStorage 镜像（STORE_ITEM_DISPLAY_STYLE）——
    * 歌单页签 / 最近播放 / UP 主页 / 首页三页签 / 歌单详情（不可排序）/ 搜索
    * 视频结果的 @StorageProp 订阅即时重渲染，无需重启。可排序歌单详情恒为
    * 长条（保 onMove 拖动排序）。
@@ -599,15 +612,25 @@ export struct AppearanceSettingsPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
       List({ scroller: this.pageScroller }) {
         // 顶部空白占位条目（官方沉浸口径）：高度 = safeTop + 56（MINI 标题栏），
         // 静止位首个真实条目恰从栏底起排，滚动时从材质下方穿过。
-        ListItem() {
-          Row()
-            .width('100%')
-            .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+        if (!this.embedded) {
+          ListItem() {
+            Row()
+              .width('100%')
+              .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+          }
         }
 
         ListItem() {
@@ -753,14 +776,15 @@ export struct AppearanceSettingsPage {
         ListItem() {
           InsetCard() {
             // 条目展示（菜单弹层选择）：长条（小封面 +
-            // 长标题行，默认）/ 大封面（双列网格、大封面 + 小字标题）。写偏好 +
+            // 长标题行，默认）/ 16:9长条（PiLink 同款 16:9 全出血封面卡片）/
+            // 大封面（双列网格、大封面 + 小字标题）。写偏好 +
             // AppStorage 镜像（STORE_ITEM_DISPLAY_STYLE），各封面类列表页的
             // @StorageProp 订阅即时重渲染。各形态（手机 / 平板）均有列表页 →
             // 本行不做断点隐藏。
             HdsListItemCard({
               textItem: {
                 primaryText: { text: '条目展示' },
-                secondaryText: { text: '长条 / 大封面' }
+                secondaryText: { text: '长条 / 16:9 / 大封面' }
               },
               suffixItem: new SuffixText({ text: itemDisplayLabelOf(this.settings.itemDisplayStyle) }),
               cardBackgroundColor: Color.Transparent,
@@ -932,6 +956,57 @@ export struct AppearanceSettingsPage {
 
             CardDivider()
 
+            // 精简模式：隐藏全部底部页签，只保留歌单页与二级页，底部迷你栏常驻展开。
+            // 写偏好 + AppStorage 镜像（STORE_LITE_MODE），Index 即时重排壳。
+            HdsListItemCard({
+              textItem: {
+                primaryText: { text: '精简模式' },
+                secondaryText: { text: '隐藏底部页签，只保留歌单页与二级页；底部迷你栏保持展开' }
+              },
+              suffixItem: new SuffixSwitch({
+                isCheck: this.settings.liteMode,
+                selectColor: this.themePrimary,
+                onChange: (v: boolean): void => {
+                  this.update((s: AppSettings): void => {
+                    s.liteMode = v;
+                  });
+                  AppStorage.setOrCreate(STORE_LITE_MODE, v);
+                  if (v) {
+                    this.toast('已开启精简模式，可在歌单页 ⋮ 菜单退出', 2600);
+                  }
+                }
+              }),
+              cardBackgroundColor: Color.Transparent,
+              cardPrefixMargin: 0,
+              cardSuffixMargin: 0
+            })
+
+            CardDivider()
+
+            // 首页页签显隐：关闭后底部导航不渲染首页页签，歌单页恒保留，其余页签按序前移；
+            // 写偏好 + AppStorage 镜像（STORE_SHOW_HOME_TAB）。
+            HdsListItemCard({
+              textItem: {
+                primaryText: { text: '首页页签' },
+                secondaryText: { text: '在底部导航显示首页（歌单页保留，其余页签自动前移）' }
+              },
+              suffixItem: new SuffixSwitch({
+                isCheck: this.settings.showHomeTab,
+                selectColor: this.themePrimary,
+                onChange: (v: boolean): void => {
+                  this.update((s: AppSettings): void => {
+                    s.showHomeTab = v;
+                  });
+                  AppStorage.setOrCreate(STORE_SHOW_HOME_TAB, v);
+                }
+              }),
+              cardBackgroundColor: Color.Transparent,
+              cardPrefixMargin: 0,
+              cardSuffixMargin: 0
+            })
+
+            CardDivider()
+
             // 拾音页签显隐：关闭后底部导航不渲染拾音页签（Index 条件渲染
             // TabContent + 重锚，即时生效无需重启）；听歌记录照常采集，
             // 重新打开即恢复完整数据展示。写偏好 + AppStorage 镜像
@@ -1021,7 +1096,7 @@ export struct AppearanceSettingsPage {
       // 底部让位：列表末尾可滚动至手势区上方，不被遮挡
       .contentEndOffset(CONTENT_END_OFFSET + this.safeBottom)
       // 大屏适配：内容列收窄居中（走 TwoColumnLayout.contentMaxWidth）
-      .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+      .constraintSize({ maxWidth: this.embedded ? 10000 : TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
       // 自绘渐变模糊层驱动：逐帧更新 + 停止校准终态（渐变软边由 overlay 承担）
       .onDidScroll((xOffset: number, yOffset: number): void => {
         this.syncTopBlurProgress();
@@ -1031,11 +1106,21 @@ export struct AppearanceSettingsPage {
       })
 
       // 顶栏渐变模糊层：盖 List 内容之上（z 序低于 HDS titleBar），进度命令式驱动
-      TopGradientBlurOverlay({
-        barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
-        updater: this.topBlurUpdater
-      })
+      if (!this.embedded) {
+        TopGradientBlurOverlay({
+          barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
+          updater: this.topBlurUpdater
+        })
       }
+      }
+      .width('100%')
+      .height('100%')
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏：材质 / 滚动模糊 / 温控统一由 HdsTitleBarStyle 决策
     //（HDS 内置滚动效果关闭：渐变模糊由自绘 TopGradientBlurOverlay 承担，防双重模糊）
@@ -1060,7 +1145,7 @@ export struct AppearanceSettingsPage {
     .onBackPressed((): boolean => handleSubPageBackPress())
     // 内容避让（官方组件级沉浸口径，AboutPage 同款）；内容层避让由 plain padding 自理
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .bindSheet($$this.showSheet, this.ThemeColorSheetContent(), {
+    .bindSheet(this.showSheet!!, this.ThemeColorSheetContent(), {
       // preferType：大窗（≥840vp）默认跟手样式收不回，锁底部样式（手机默认本就底部）
       preferType: SheetType.BOTTOM,
       height: SheetSize.FIT_CONTENT,

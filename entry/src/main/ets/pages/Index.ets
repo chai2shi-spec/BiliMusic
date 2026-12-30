@@ -80,7 +80,6 @@
 import { UIContext } from '@kit.ArkUI';
 import {
   HdsNavigation,
-  HdsTabs,
   HdsTabsController,
   HdsTabsFloatingStyle,
   HdsTabsMiniBar,
@@ -94,11 +93,7 @@ import {
 import window from '@ohos.window';
 import common from '@ohos.app.ability.common';
 import { BusinessError } from '@ohos.base';
-import { Track, AppSettings, BAR_LAYOUT_HORIZONTAL, BAR_LAYOUT_VERTICAL } from '../model/MusicModels';
-import { HomePage } from './HomePage';
-import { PlaylistsPage } from './PlaylistsPage';
-import { ListenDiaryPage } from './ListenDiaryPage';
-import { SettingsPage } from './SettingsPage';
+import { Track, AppSettings, BAR_LAYOUT_VERTICAL } from '../model/MusicModels';
 // 导航子页面（PlayerPage / PlaylistDetail / RecentPage / FollowsPage /
 // UpSpacePage / WatchHistoryPage / FavSyncPage 等）统一为懒加载 ——
 // 它们只在 pageMap 被路由触达时才需要，静态引用会拖整棵子树（含 lyric/*、
@@ -106,11 +101,15 @@ import { SettingsPage } from './SettingsPage';
 // 现统一走 service/LazyPageRegistry 动态 import，首帧后 1.5s 低优先级预热。
 import { LazyDest, preloadAllLazyPages } from '../service/LazyPageRegistry';
 import { NavStackHolder } from '../service/NavStackHolder';
+import { SearchLongTakeParam } from '../service/NavRouteParams';
 import { PlayBar } from '../components/PlayBar';
 import { SubPagePlayBar } from '../components/SubPagePlayBar';
+import { MainTabsShell } from '../components/MainTabsShell';
 import { AppToast, showAppToast } from '../components/AppToast';
 import { AppDialogHost, showAppAlertDialog } from '../components/AppAlertDialog';
 import { WhatsNewDialogHost, maybeShowWhatsNew } from '../components/WhatsNewDialog';
+import { UpdateDialogHost } from '../components/UpdateDialog';
+import { maybeAutoCheckUpdate } from '../service/AppUpdater';
 import { abilityAccessCtrl, bundleManager, Permissions } from '@kit.AbilityKit';
 import { MaterialCompat } from '../utils/MaterialCompat';
 import { MaterialTokens } from '../common/style/MaterialTokens';
@@ -120,9 +119,10 @@ import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 // 根顶栏收窄上限与各页内容列统一走 840 口径
 //（TwoColumnLayout.contentMaxWidth，见 immersiveTitleBarNarrow 注释）。
 import { TwoColumnLayout } from '../common/utils/TwoColumnList';
+import { IS_PC_DEVICE } from '../common/utils/DevicePlatform';
+import { PcShortcuts } from '../service/PcShortcuts';
 import { dayGreeting } from '../common/DaySegments';
 import {
-  STORE_QUEUE,
   STORE_MINI_BAR_EXPANDED,
   STORE_SAFE_TOP,
   STORE_SAFE_BOTTOM,
@@ -130,27 +130,19 @@ import {
   STORE_NAV_INDICATOR_BOTTOM,
   STORE_NET_RETRY_REV,
   STORE_ACTIVE_TAB,
-  STORE_SETTINGS_SUBTITLE,
-  STORE_TAB_SWITCH_REQUEST,
   STORE_TAB_SWITCH_TARGET,
-  STORE_BAR_LAYOUT,
-  STORE_PL_BAR_SELECTING,
-  STORE_PL_BAR_SELECTED_COUNT,
-  STORE_PL_BAR_SUBTITLE,
   STORE_PL_EXIT_SELECT_REQUEST,
+  STORE_PL_SHELF_EXIT_REQUEST,
   GLOW_ALPHA,
-  STORE_THEME_PRIMARY,
   STORE_MINI_BAR_ANIM_PHASE,
   MINI_BAR_ANIM_IDLE,
   MINI_BAR_ANIM_TO_EXPAND,
   MINI_BAR_ANIM_TO_COLLAPSE,
-  STORE_MINI_BAR_AUTO_EXPAND,
-  STORE_SHOW_DIARY_TAB,
+  STORE_SHOW_HOME_TAB,
   STORE_SHOW_SETTINGS_TAB,
   STORE_MAIN_MINI_BAR_WIDTH,
   STORE_PLAYER_OPEN,
   STORE_PLAYER_OVERLAY_MOUNTED,
-  STORE_PLAYER_CLOSE_REQUEST,
   STORE_PLAYER_CONTENT_EXIT,
   STORE_PLAYER_TRANSITIONING,
   STORE_PLAYER_CLOSE_ANIM,
@@ -158,7 +150,6 @@ import {
   STORE_PLAYER_SLIDE_OUT,
   STORE_PLAYER_SLIDE_OFFSET,
   STORE_PLAYER_SLIDE_ALPHA,
-  STORE_PLAYER_SLIDE_CLOSE_REQUEST,
   STORE_PLAYER_DRAG_ACTIVE,
   STORE_PLAYER_SLIDE_IN,
   PLAYER_TRANSITION_MS,
@@ -166,24 +157,29 @@ import {
   STORE_WINDOW_HEIGHT_VP,
   STORE_SAFE_LEFT,
   STORE_SAFE_RIGHT,
-  STORE_SUB_PAGE_ACTIVE,
-  STORE_HOME_SEARCH_ENTRY_ACTIVE,
-  STORE_HOME_CHIPS_ACTIVE,
   STORE_SEARCH_TAB,
   STORE_STARTUP_HINT_MSG,
-  STORE_STARTUP_HINT_SEQ,
   STORE_BT_PERM_REQ_SEQ,
-  STORE_CARD_OPEN_PLAYER_SEQ,
-  STORE_IMMERSIVE_MATERIAL_TIER
+  STORE_CARD_OPEN_PLAYER_SEQ
 } from '../common/Constants';
 import { PLAYER_MAIN_CURVE, PLAYER_SLIDE_CURVE, SLIDE_CLOSE_MS } from '../common/constants/InteractionConstants';
-import { PLAYER_CLOSE_STYLE_SLIDE, IMMERSIVE_TIER_EXQUISITE } from '../model/MusicModels';
+import { PLAYER_CLOSE_STYLE_SLIDE } from '../model/MusicModels';
 import { HdsTitleBarStyle } from '../utils/HdsTitleBarStyle';
 import { TabScrollerHolder } from '../service/TabScrollerHolder';
 import { NAV_TITLE_BAR_HEIGHT, NAV_H_PADDING } from '../utils/NavTitleStyle';
 import { PlTitleActions } from '../components/PlaylistsTabBar';
 import { HOME_CATEGORY_CHIPS, CategoryChipUi } from '../components/HomeCategoryChips';
 import { AppPreferences } from '../preferences/AppPreferences';
+import { StoreSync } from '../common/state/StoreSync';
+import { ThemeState } from '../common/state/ThemeState';
+import { LayoutState } from '../common/state/LayoutState';
+import { PlayerState } from '../common/state/PlayerState';
+import { PlayerOverlayState } from '../common/state/PlayerOverlayState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
+import { PlaylistsBarState } from '../common/state/PlaylistsBarState';
+import { SearchUiState } from '../common/state/SearchUiState';
+import { MainUiState } from '../common/state/MainUiState';
+import { ToastState } from '../common/state/ToastState';
 
 /**
  * 悬浮页签栏完整避开系统底部控件（三键导航栏 / 手势指示条避让区）后的净空隙（vp）。
@@ -224,24 +220,10 @@ const TAB_DIARY: number = 2;
 /** 设置页签逻辑 id（拾音 / 设置可隐藏，id 与物理下标经映射层换算，见 physicalIndexOf） */
 const TAB_SETTINGS: number = 3;
 /**
- * 屏幕竖向滑动（parallelGesture）判定收/放意图的触发阈值（vp）：
- * 上滑超过 → 展开、下滑超过 → 收起；一次手势只触发一次。
- * 并行模式下列表滚动同时进行——正常浏览列表的竖向滑动也会触发，
- * 太灵敏就调大这里（24/32）。
+ * 屏幕竖向滑动判定阈值 / 切页动画时长三档，均已随 HdsTabs 迁入
+ * `components/MainTabsShell.ets`（SCREEN_PAN_TRIGGER_VP / TAB_SWITCH_*_MS）。
+ * 本页只保留 `onScreenPanDirection()` 的收放门控，不再持有这两个量。
  */
-const SCREEN_PAN_TRIGGER_VP: number = 12;
-/**
- * 切页内容动画时长：HdsTabs 定长 300ms 滑动，跨 2~3 页时距离翻倍 →
- * 速度 2~3 倍，观感「嗖一下」。改为按跨度缩放：
- * 相邻 300ms（与 Tabs.animationDuration 默认值一致，观感不变），
- * 每多跨一页 +120ms，封顶 540ms —— 速度仍随距离略增（纯匀速的 600/900ms
- * 太拖沓），但远距不再突兀。真机观感可在 STEP/MAX 单点微调。
- * ⚠️ 仅影响**点击页签**切页（Tabs.animationDuration 语义如此）；内容区
- * 滑动翻页走 interpolatingSpring(-1,1,228,30) 弹簧曲线，不受此属性控制。
- */
-const TAB_SWITCH_BASE_MS: number = 300;
-const TAB_SWITCH_STEP_MS: number = 120;
-const TAB_SWITCH_MAX_MS: number = 540;
 /**
  * windowSizeChange 节流（ms）：折叠开合 / 旋转动画期间事件连续触发，
  * 末次生效（clearTimeout + setTimeout 重置）—— 逐次直写会让形态判定
@@ -251,21 +233,31 @@ const TAB_SWITCH_MAX_MS: number = 540;
 const WINDOW_SIZE_CHANGE_THROTTLE_MS: number = 150;
 
 @Entry
-@Component
+@ComponentV2
 struct Index {
   /**
-   * 状态栏高度（vp）：窗口全屏后系统不再避让，页签层要自己顶下来这么多，否则
-   * 搜索框 / 列表首项会被状态栏（时间、电量）压住。
+   * ══════════ V2 域类单例（StoreSync 镜像 AppStorage，@Trace 字段直订阅）══════════
+   * AppStorage 仍是唯一事实源；写入方零改动。safeTop / safeBottom 本页无消费点
+   * （避让由各 Tab 页 / 子页自理），不再镜像。
    */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
-
-  /**
-   * 底部避让区高度（vp）：手势导航 = 导航指示条区域，三键导航 = 导航栏。
-   * 本页把它加进悬浮页签栏的 barBottomMargin（胶囊抬到手势条上方）。
-   * Tabs 内容区自身不避让，所以首页（搜索页）的列表能一直铺到屏幕最底。
-   * 全局底部播放栏与 NavDestination 子页各自用这个值避让（见 PlayBar / 各子页）。
-   */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  /** 布局域类：断点 / 横竖屏 / 三键与手势避让区 / 窗口宽高 */
+  layout: LayoutState = LayoutState.instance();
+  /** 主题域类：主题色主色 / 沉浸光感材质档位 */
+  theme: ThemeState = ThemeState.instance();
+  /** 播放内核域类：播放队列（miniBar 挂载判定） */
+  playerState: PlayerState = PlayerState.instance();
+  /** 播放页 overlay 域类：播放页开合 / 收起动画 / miniBar 联动 / 卡片拉起 */
+  overlayState: PlayerOverlayState = PlayerOverlayState.instance();
+  /** 外观设置域类：拾音 / 设置页签显隐 */
+  uiSettings: UiSettingsState = UiSettingsState.instance();
+  /** 歌单页标题栏域类：多选态 / 已选数 / 统计副行 */
+  barState: PlaylistsBarState = PlaylistsBarState.instance();
+  /** 搜索 UI 域类：首页分类 tab / 搜索入口 / chip 条在场镜像 */
+  searchUi: SearchUiState = SearchUiState.instance();
+  /** 主 UI 域类：当前页签 / 设置页副行 / 跨层切页签请求 / 二级页在顶 */
+  mainUi: MainUiState = MainUiState.instance();
+  /** 轻提示域类：启动提示 / 蓝牙权限申请信号 */
+  toastState: ToastState = ToastState.instance();
 
   /**
    * 三键导航栏避让区高度（vp，TYPE_SYSTEM.bottomRect）：>0 即三键导航。
@@ -274,13 +266,17 @@ struct Index {
    * 动态实测（高度阈值启发式在阔折叠 / 阔直板大屏展开态会误判 → 胶囊垂直偏移）。
    * 写入：EntryAbility 首发一次 + 本页 avoidAreaChange 监听动态更新。
    */
-  @StorageLink(STORE_NAV_BAR_BOTTOM) navBarBottom: number = 0;
+  @Computed get navBarBottom(): number {
+    return this.layout.navBarBottom;
+  }
 
   /**
    * 手势指示条避让区高度（vp，TYPE_NAVIGATION_INDICATOR.bottomRect）：
    * 手势导航下 = 指示条区域高度，三键导航下 = 0。悬浮胶囊只避开它的一半。
    */
-  @StorageLink(STORE_NAV_INDICATOR_BOTTOM) navIndicatorBottom: number = 0;
+  @Computed get navIndicatorBottom(): number {
+    return this.layout.navIndicatorBottom;
+  }
 
   /**
    * 窗口内容区宽度（vp）：悬浮胶囊「居中 sideMargin」公式的输入（Constants 的
@@ -289,13 +285,17 @@ struct Index {
    * （applyWindowSize）—— 折叠开合 / 分屏 / 转屏后窗口 rect 变化即触发，
    * 宽度变 → 居中量自动重算。
    */
-  @StorageLink(STORE_WINDOW_WIDTH_VP) windowWidthVp: number = 0;
+  @Computed get windowWidthVp(): number {
+    return this.layout.windowWidthVp;
+  }
 
   /**
    * 播放队列（歌单列表）：决定融合播放栏是否挂进悬浮胶囊 ——
    * 队列为空时 barFloatingStyle 不带 miniBar，胶囊退回纯页签形态（播放栏隐藏）。
    */
-  @StorageLink(STORE_QUEUE) queue: Track[] = [];
+  @Computed get queue(): Track[] {
+    return this.playerState.queue;
+  }
 
   /**
    * miniBar 展开 / 收起态 —— 手动控制的**唯一事实源**（存 AppStorage；写入口：
@@ -331,8 +331,9 @@ struct Index {
    * 折叠态渲染内容、胶囊槽位却是展开布局 —— 症状就是「折叠屏上 miniBar 不生效」。
    * 断点切换时重新对齐，见 onBreakpointChanged。
    */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) @Watch('onBreakpointChanged')
-  currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
 
   /**
    * 当前横竖屏：BreakpointSystem 注册的 orientation 媒体查询写入
@@ -340,7 +341,9 @@ struct Index {
    * Index 内消费：immersiveTitleBarNarrow —— 根顶栏收窄上限与内容列同口径
    * （TwoColumnLayout.contentMaxWidth：两列激活 840，否则 600/720）。
    */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /**
    * miniBar 初始折叠是否已应用过（只补一次的守卫）。
@@ -356,14 +359,18 @@ struct Index {
    * 主题色主色（运行时值）：页签选中字色与胶囊主题色光晕跟随它；
    * @StorageProp 变化触发本页重渲染，受控样式（barFloatingStyle）重建即生效。
    */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
 
   /**
    * 底部导航布局（设置页「外观 → 底部导航布局」可切，AppSettings.barLayout 镜像）：
    * 水平融合（播放栏与页签同一行，HORIZONTAL）/ 垂直两层（播放栏在上、页签在下，
    * VERTICAL）。@StorageProp 变化触发重渲染，miniBar 的 barLayoutMode 即时重排。
    */
-  @StorageProp(STORE_BAR_LAYOUT) barLayout: string = BAR_LAYOUT_HORIZONTAL;
+  @Computed get barLayout(): string {
+    return this.overlayState.barLayoutMode;
+  }
 
   /**
    * 迷你栏自动展开收起开关（设置 → 外观「自动展开收起」，AppSettings.miniBarAutoExpand
@@ -371,7 +378,9 @@ struct Index {
    * 迷你栏收放（onScreenPanDirection 入口门控），点按圆盘 / onExpandRequest 等
    * 显式交互不受影响。默认开（保持手势上线以来的既有行为）。
    */
-  @StorageProp(STORE_MINI_BAR_AUTO_EXPAND) miniBarAutoExpand: boolean = true;
+  @Computed get miniBarAutoExpand(): boolean {
+    return this.overlayState.miniBarAutoExpandOn;
+  }
 
   /**
    * 拾音页签显隐（设置 → 外观「拾音页签」，AppSettings.showDiaryTab 的运行时镜像，
@@ -379,14 +388,34 @@ struct Index {
    * （底部导航只剩 首页 / 歌单 / 设置），听歌记录采集不受影响。
    * 变化经 onTabVisibilityChanged 重锚 HdsTabs 非受控 index（见其注释）。
    */
-  @StorageProp(STORE_SHOW_DIARY_TAB) @Watch('onTabVisibilityChanged') showDiaryTab: boolean = true;
+  @Computed get showDiaryTab(): boolean {
+    return this.uiSettings.showDiaryTabOn;
+  }
+
+  /**
+   * 首页页签显隐（设置 → 外观「首页页签」，AppSettings.showHomeTab 的运行时镜像）：
+   * false 时底部导航不渲染首页页签，歌单页恒保留，其余页签按序前移。
+   */
+  @Computed get showHomeTab(): boolean {
+    return this.uiSettings.showHomeTabOn;
+  }
 
   /**
    * 设置页签显隐（设置 → 外观「设置页签」，AppSettings.showSettingsTab 的运行时镜像）：
    * false 时底部导航不渲染设置页签；恢复入口 = 长按首页「BiliMusic」标题
    * （homeTitleRow，写回偏好 + 镜像重发 + 自动切到设置页签）。
    */
-  @StorageProp(STORE_SHOW_SETTINGS_TAB) @Watch('onTabVisibilityChanged') showSettingsTab: boolean = true;
+  @Computed get showSettingsTab(): boolean {
+    return this.uiSettings.showSettingsTabOn;
+  }
+
+  /**
+   * 精简模式（设置 → 外观，AppSettings.liteMode 的运行时镜像）：开启后隐藏全部
+   * 底部页签，只保留歌单页与二级页，底部迷你栏由 SubPagePlayBar 常驻展开。
+   */
+  @Computed get liteMode(): boolean {
+    return this.uiSettings.liteModeOn;
+  }
 
   /**
    * 沉浸光感材质档位（设置 → 外观「沉浸光感材质」三档选择，AppSettings.
@@ -394,7 +423,9 @@ struct Index {
    * exquisite / gentle / smooth。@StorageProp 变化触发重渲染，
    * barFloatingStyle 内容键含它 → 受控重建即时生效。
    */
-  @StorageProp(STORE_IMMERSIVE_MATERIAL_TIER) materialTier: string = IMMERSIVE_TIER_EXQUISITE;
+  @Computed get materialTier(): string {
+    return this.theme.immersiveMaterialTier;
+  }
 
   /**
    * ══════════ 播放页组件状态切换动画 ══════════
@@ -416,16 +447,23 @@ struct Index {
    *   · 卸载（收起动画落定后）→ 复原 UNSPECIFIED（跟随系统默认方向），
    *     壳层与各 Tab 页回归系统横竖屏状态。
    */
-  @StorageProp(STORE_PLAYER_OVERLAY_MOUNTED) @Watch('onPlayerOverlayMountedChanged') playerOverlayMounted: boolean = false;
+  @Computed get playerOverlayMounted(): boolean {
+    return this.overlayState.playerOverlayMounted;
+  }
 
   /**
     * 播放页横竖屏自动旋转：overlay 在场期间窗口跟随传感器自动旋转，卸载复原
    * 系统默认。卸载选收起动画落定后的时机：收起瞬间恢复会与收起 morph 动画并行
    * 旋转，geometryTransition 配对按中途框计算必跳变。失败仅记日志不阻断播放。
    */
-  private onPlayerOverlayMountedChanged(): void {
+  @SyncMonitor('playerOverlayMounted')
+  onPlayerOverlayMountedChanged(m: IMonitor): void {
     // 收起闩锁的会话边界：overlay 挂载（新一轮打开）与卸载（收起落定）都清闩
     this.closeLatched = false;
+    // PC / 2in1 自由窗口不做旋转跟随：窗口尺寸由用户拖拽决定，跳过方向切换
+    if (IS_PC_DEVICE) {
+      return;
+    }
     const ctx: common.Context | undefined = this.getUIContext().getHostContext();
     if (ctx === undefined) {
       return;
@@ -446,16 +484,22 @@ struct Index {
   }
 
   /** 播放页展开态：驱动页签图标淡出（tabItem opacity 绑定） */
-  @StorageProp(STORE_PLAYER_OPEN) playerOpen: boolean = false;
-  /** 收起请求信号（TopArea 收起按钮 seq 递增写入，@Watch 消费 → closePlayer） */
-  @StorageProp(STORE_PLAYER_CLOSE_REQUEST) @Watch('onCloseRequest') playerCloseRequest: number = 0;
+  @Computed get playerOpen(): boolean {
+    return this.overlayState.playerOpen;
+  }
+  /** 收起请求信号（TopArea 收起按钮 seq 递增写入，@SyncMonitor 消费 → closePlayer） */
+  @Computed get playerCloseRequest(): number {
+    return this.overlayState.playerCloseRequest;
+  }
 
   /**
    * 桌面卡片拉起播放页 seq（EntryAbility.handleCardRouter 递增写入；
    * 卡片根节点 / FormLink 的 router 请求 → 冷启动 onCreate / 热启动 onNewWant）。
    * @StorageProp 初值同步不触发 @Watch：aboutToAppear 里显式补刀（先写后挂时序）。
    */
-  @StorageProp(STORE_CARD_OPEN_PLAYER_SEQ) @Watch('onCardOpenPlayerSeq') cardOpenPlayerSeq: number = 0;
+  @Computed get cardOpenPlayerSeq(): number {
+    return this.overlayState.cardOpenPlayerSeq;
+  }
   /** 已消费的卡片拉起 seq（补刀比对用，防重放） */
   private lastCardOpenSeq: number = 0;
 
@@ -467,23 +511,33 @@ struct Index {
    * morph_swipe 的手势部分在 PlayerPage（跟手位移/回弹本地自理，松手过阈值经
    * STORE_PLAYER_SLIDE_CLOSE_REQUEST 请求本页统一收起）。
    */
-  @StorageProp(STORE_PLAYER_CLOSE_ANIM) closeAnimStyle: string = '';
+  @Computed get closeAnimStyle(): string {
+    return this.overlayState.playerCloseAnim;
+  }
   /** 整页下滑收起终态动画位移（vp）：slideOutClose 的 animateTo 闭包内一次写入终值 */
-  @StorageProp(STORE_PLAYER_SLIDE_OFFSET) slideOffset: number = 0;
-  /** 手势下拉松手过阈值的收起请求（PlayerPage seq 递增写入，@Watch 消费 → slideOutClose） */
-  @StorageProp(STORE_PLAYER_SLIDE_CLOSE_REQUEST) @Watch('onSlideCloseRequest') slideCloseRequest: number = 0;
+  @Computed get slideOffset(): number {
+    return this.overlayState.playerSlideOffsetY;
+  }
+  /** 手势下拉松手过阈值的收起请求（PlayerPage seq 递增写入，@SyncMonitor 消费 → slideOutClose） */
+  @Computed get slideCloseRequest(): number {
+    return this.overlayState.playerSlideCloseRequest;
+  }
   /**
    * 手势拖拽/回弹进行中（PlayerPage 手势生命周期写入）：closePlayer 的下滑分流
    * 兜底 —— 回弹动画（AppStorage 终值已瞬写归 0/1）进行中的 250ms 窗口内，
    * STORE_PLAYER_SLIDE_OFFSET 兜不住「页面视觉仍位移非 0」，靠本标志强制走下滑
    * 收起（此时 morph 配对目标框按中途值计算必漂移）。
    */
-  @StorageProp(STORE_PLAYER_DRAG_ACTIVE) dragActive: boolean = false;
+  @Computed get dragActive(): boolean {
+    return this.overlayState.playerDragActive;
+  }
   /** 窗口内容区高度（vp）：EntryAbility 首帧前首发，bindAvoidArea 的
      * windowSizeChange 监听持续回写（applyWindowSize。⚠️ HdsTabs.onAreaChange
      * 转屏后不触发，回写链路必须走窗口级监听）；下滑收起
      * 终点距离 + 播放页横屏分支判定共用 */
-  @StorageLink(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
+  @Computed get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
 
   /**
    * 二级页在顶标志（NavStackHolder willShow/didShow 双写）：
@@ -495,7 +549,9 @@ struct Index {
    * 摘除与挂载在同一次重渲染内完成。二级页互推（如歌单详情 → UP 主页）标志
    * 恒 true，栏全程在场不闪。
    */
-  @StorageProp(STORE_SUB_PAGE_ACTIVE) subPageActive: boolean = false;
+  @Computed get subPageActive(): boolean {
+    return this.mainUi.subPageActive;
+  }
 
   /**
    * 收起在途同步闩锁：一次系统返回可能同 tick 双触发 closePlayer
@@ -516,8 +572,10 @@ struct Index {
    *   与本页自持内容 @Watch 消费时 seq 不在任何主动画作用域内，各层自建
    *   animateTo 做**反向错峰柔退**（LAYER_EXIT_*，顶栏先、控制区/歌词后，
     *   各 120ms EaseIn）。
-    * ② 唯一的主动画（PLAYER_TRANSITION_MS=700ms / PLAYER_MAIN_CURVE）闭包内只写
-   *   STORE_PLAYER_OPEN=false —— 同帧驱动：
+     * ② 唯一的主动画（PLAYER_TRANSITION_MS=700ms / PLAYER_MAIN_CURVE）延迟 ~2 帧
+     *   注册（setTimeout 32ms，见函数体注释：避开 CONTENT_EXIT 后的深帧、让
+     *   OPEN=false 翻转落进注册后的首个浅帧赶上 GT 配对评估），闭包内只写
+     *   STORE_PLAYER_OPEN=false —— 同帧驱动：
    *   · 背景面 geometryTransition 收回迷你栏透明锚点矩形，离场透明度由
    *     PlayerInfoComponent 背景面的非对称 transition 接管：PLAYER_BG_EXIT_CURVE
    *     前 ~65% 恒持 1、末端渐隐到 0；
@@ -556,8 +614,17 @@ struct Index {
     // ① 内容层柔退信号：seq 递增在主动画闭包外（各层 @Watch 内自建退场 animateTo）。
     const exitSeq: number = (AppStorage.get<number>(STORE_PLAYER_CONTENT_EXIT) ?? 0) + 1;
     AppStorage.setOrCreate(STORE_PLAYER_CONTENT_EXIT, exitSeq);
-    // ② 主动画直起（同 tick 起飞）。
-    this.startCloseFlight();
+    // ② 主动画延迟 ~2 帧注册（setTimeout 32ms，与 slideOutClose 的 GT_OFF 摘除
+    // 同款帧间隔手法）：GT 配对评估只认 animateTo 注册后的首个**浅渲染帧**窗口
+    // （AceGeometryTransition Set SandBox）。真机日志五组对照 —— 打开 / 真首页
+    // 收起的 OPEN=false 翻转落在 +0~4ms 浅帧内 → 4× Set SandBox、配对成立；
+    // 二级页收起 CONTENT_EXIT 后的首帧深（四层柔退 + 二级 NavDestination /
+    // 悬浮栏脏组件同帧排队），翻转被排到 +11ms 深帧、错过评估 → 0× Set
+    // SandBox → 整体淡出。延迟注册让深帧先排空、翻转落进浅帧赶上配对评估；
+    // 32ms 在 700ms 动画中不可感知。
+    setTimeout((): void => {
+      this.startCloseFlight();
+    }, 32);
   }
 
   /**
@@ -639,13 +706,15 @@ struct Index {
     }, 32);
   }
 
-  /** TopArea 收起按钮的跨层信号（seq 递增） */
-  private onCloseRequest(): void {
+  /** TopArea 收起按钮的跨层信号（seq 递增，@SyncMonitor 消费） */
+  @SyncMonitor('playerCloseRequest')
+  onCloseRequest(m: IMonitor): void {
     this.closePlayer();
   }
 
-  /** 桌面卡片拉起播放页的跨层信号（seq 递增） */
-  private onCardOpenPlayerSeq(): void {
+  /** 桌面卡片拉起播放页的跨层信号（seq 递增，@SyncMonitor 消费） */
+  @SyncMonitor('cardOpenPlayerSeq')
+  onCardOpenPlayerSeq(m: IMonitor): void {
     this.consumeCardOpenSeq();
   }
 
@@ -654,10 +723,13 @@ struct Index {
    * （want 先解析、组件后挂）双时序覆盖；seq 无变化（0 或已消费）直接返回。
    */
   private consumeCardOpenSeq(): void {
-    if (this.cardOpenPlayerSeq <= 0 || this.cardOpenPlayerSeq === this.lastCardOpenSeq) {
+    // 直接读 AppStorage：aboutToAppear 补刀时 StoreSync 尚未挂载，@Computed
+    // 镜像还是域类默认值；AppStorage 恒为唯一事实源，两条时序统一走它。
+    const seq: number = AppStorage.get<number>(STORE_CARD_OPEN_PLAYER_SEQ) ?? 0;
+    if (seq <= 0 || seq === this.lastCardOpenSeq) {
       return;
     }
-    this.lastCardOpenSeq = this.cardOpenPlayerSeq;
+    this.lastCardOpenSeq = seq;
     this.openPlayerFromCard();
   }
 
@@ -698,12 +770,15 @@ struct Index {
    * 与拒绝后果（拒绝不影响正常播放），不含「拒绝将无法使用」类诱导表述；
    * 点「暂不」不弹系统框，下次启动首次播放才会再问（进程内只问一次）。
    */
-  @StorageProp(STORE_BT_PERM_REQ_SEQ) @Watch('onBtPermRequest') btPermReqSeq: number = 0;
+  @Computed get btPermReqSeq(): number {
+    return this.toastState.btPermReqSeq;
+  }
   /** 已消费的蓝牙权限申请 seq（防重放；冷启动补刀比对用，同 lastCardOpenSeq） */
   private lastBtPermSeq: number = 0;
 
-  /** @Watch 消费入口：组件先挂、信号后写 */
-  private onBtPermRequest(): void {
+  /** @SyncMonitor 消费入口：组件先挂、信号后写 */
+  @SyncMonitor('btPermReqSeq')
+  onBtPermRequest(m: IMonitor): void {
     this.consumeBtPermRequest();
   }
 
@@ -713,10 +788,12 @@ struct Index {
    * 静默跳过，不再打扰用户。
    */
   private consumeBtPermRequest(): void {
-    if (this.btPermReqSeq <= 0 || this.btPermReqSeq === this.lastBtPermSeq) {
+    // 直接读 AppStorage：aboutToAppear 补刀时 StoreSync 尚未挂载（同 consumeCardOpenSeq）
+    const seq: number = AppStorage.get<number>(STORE_BT_PERM_REQ_SEQ) ?? 0;
+    if (seq <= 0 || seq === this.lastBtPermSeq) {
       return;
     }
-    this.lastBtPermSeq = this.btPermReqSeq;
+    this.lastBtPermSeq = seq;
     const ctx: common.Context | undefined = this.getUIContext().getHostContext();
     if (ctx === undefined) {
       return;
@@ -765,8 +842,9 @@ struct Index {
       });
   }
 
-  /** PlayerPage 手势下拉松手过阈值的跨层信号（seq 递增 → 统一下滑收起） */
-  private onSlideCloseRequest(): void {
+  /** PlayerPage 手势下拉松手过阈值的跨层信号（seq 递增 → 统一下滑收起，@SyncMonitor 消费） */
+  @SyncMonitor('slideCloseRequest')
+  onSlideCloseRequest(m: IMonitor): void {
     this.slideOutClose();
   }
 
@@ -778,7 +856,9 @@ struct Index {
    * 切换可见页签 —— 必须走 tabController.changeIndex，由 HDS 内部状态切页，
     * onChange 再回写 activeTab（驱动标题 / 拾音页门控 / 顶栏 stackBuilder）。
    */
-  @StorageProp(STORE_TAB_SWITCH_REQUEST) @Watch('onTabSwitchRequest') tabSwitchRequest: number = 0;
+  @Computed get tabSwitchRequest(): number {
+    return this.mainUi.tabSwitchRequest;
+  }
 
   /**
    * 逻辑页签 id → HdsTabs 物理下标：TAB_* 常量与 activeTab 始终持有**逻辑 id**
@@ -788,44 +868,73 @@ struct Index {
    * （物理位随前排隐藏页签前移）；不可见返回 -1，调用方必须守卫。
    */
   private physicalIndexOf(logical: number): number {
+    // 精简模式：仅歌单页作为唯一一级页签（物理 0），其余逻辑页签不可见
+    if (this.liteMode) {
+      return logical === TAB_PLAYLISTS ? 0 : -1;
+    }
+    let phys: number = 0;
     if (logical === TAB_SEARCH) {
-      return 0;
+      return this.showHomeTab ? 0 : -1;
+    }
+    if (this.showHomeTab) {
+      phys++;
     }
     if (logical === TAB_PLAYLISTS) {
-      return 1;
+      return phys;
     }
+    phys++;
     if (logical === TAB_DIARY) {
-      return this.showDiaryTab ? 2 : -1;
+      return this.showDiaryTab ? phys : -1;
+    }
+    if (this.showDiaryTab) {
+      phys++;
     }
     if (logical === TAB_SETTINGS) {
-      if (!this.showSettingsTab) {
-        return -1;
-      }
-      return this.showDiaryTab ? 3 : 2;
+      return this.showSettingsTab ? phys : -1;
     }
     return -1;
   }
 
   /** HdsTabs 物理下标 → 逻辑页签 id（越界 / 未知返回 -1，调用方守卫） */
   private logicalIndexOf(physical: number): number {
-    if (physical === 0) {
-      return TAB_SEARCH;
+    if (this.liteMode) {
+      return physical === 0 ? TAB_PLAYLISTS : -1;
     }
-    if (physical === 1) {
+    let phys: number = 0;
+    if (this.showHomeTab) {
+      if (physical === phys) {
+        return TAB_SEARCH;
+      }
+      phys++;
+    }
+    if (physical === phys) {
       return TAB_PLAYLISTS;
     }
-    if (physical === 2) {
-      return this.showDiaryTab ? TAB_DIARY : (this.showSettingsTab ? TAB_SETTINGS : -1);
+    phys++;
+    if (this.showDiaryTab) {
+      if (physical === phys) {
+        return TAB_DIARY;
+      }
+      phys++;
     }
-    if (physical === 3) {
-      return this.showSettingsTab ? TAB_SETTINGS : -1;
+    if (this.showSettingsTab) {
+      if (physical === phys) {
+        return TAB_SETTINGS;
+      }
+      phys++;
     }
     return -1;
   }
 
   /** 当前可见页签数（barFloatingStyle 锁宽公式用） */
   private visibleTabCount(): number {
-    let count: number = 2;
+    if (this.liteMode) {
+      return 1;
+    }
+    let count: number = 1;
+    if (this.showHomeTab) {
+      count++;
+    }
     if (this.showDiaryTab) {
       count++;
     }
@@ -842,20 +951,30 @@ struct Index {
    * 会显示错页或空白）。setTimeout(0) 等条件渲染落位后再 changeIndex 重新锚定；
    * 当前页签本身被隐藏（隐藏设置页签场景）时先回首页。
    */
-  private onTabVisibilityChanged(): void {
+  @SyncMonitor('showHomeTab', 'showDiaryTab', 'showSettingsTab', 'liteMode')
+  onTabVisibilityChanged(m: IMonitor): void {
     setTimeout((): void => {
-      if (this.physicalIndexOf(this.activeTab) < 0) {
-        this.activeTab = TAB_SEARCH;
+      let target: number = this.activeTab;
+      if (this.liteMode) {
+        target = TAB_PLAYLISTS;
       }
-      const physical: number = this.physicalIndexOf(this.activeTab);
-      if (physical > 0) {
+      if (this.physicalIndexOf(target) < 0) {
+        // V2：activeTab 是 @Computed 只读镜像，回写走 AppStorage（StoreSync 自动镜像回域类）
+        target = this.liteMode ? TAB_PLAYLISTS : (this.showHomeTab ? TAB_SEARCH : TAB_PLAYLISTS);
+      }
+      if (target !== this.activeTab) {
+        AppStorage.setOrCreate(STORE_ACTIVE_TAB, target);
+      }
+      const physical: number = this.physicalIndexOf(target);
+      if (physical >= 0) {
         this.tabController.changeIndex(physical);
       }
     }, 0);
   }
 
   /** 消费跨层切页签请求：HdsTabs 非受控 index，唯一有效通道是 changeIndex（见上方注释） */
-  private onTabSwitchRequest(): void {
+  @SyncMonitor('tabSwitchRequest')
+  onTabSwitchRequest(m: IMonitor): void {
     const target: number = AppStorage.get<number>(STORE_TAB_SWITCH_TARGET) ?? -1;
     if (target < 0) {
       return;
@@ -871,18 +990,23 @@ struct Index {
    * 唱片重置」）：切页签由 HDS 内部状态驱动，onChange 只负责回写本字段，
    * 驱动页签标题 / 拾音页冷启动门控 / 冷启动恢复，**不再回灌进 HdsTabs 属性**。
    *
-   * @StorageLink 写穿 AppStorage（STORE_ACTIVE_TAB），拾音页（ListenDiaryPage）
+   * V2：@Computed 只读镜像（MainUiState.activeTab，StoreSync 同步），本页写回
+   * 一律 AppStorage.setOrCreate(STORE_ACTIVE_TAB, ...)。拾音页（ListenDiaryPage）
    * 据此门控全量会话查询到页签首次激活（TabContent 常驻，不看这个的话查询
-   * 照跑在启动路径上，拖冷启动）。onChange 的回写语句无需任何改动。
+   * 照跑在启动路径上，拖冷启动）。
    */
-  @StorageLink(STORE_ACTIVE_TAB) activeTab: number = 0;
+  @Computed get activeTab(): number {
+    return this.mainUi.activeTab;
+  }
 
   /**
    * 设置页顶栏副行（「v1.3.8 · 未登录」）：由 SettingsPage 汇总版本号与登录三态
    * 后写入 AppStorage，本页只订阅显示 —— 顶栏是四页签共用的 stackBuilder，
    * 让 Index 直接依赖 LoginStore / bundleManager 会把登录态耦合进根容器。
    */
-  @StorageProp(STORE_SETTINGS_SUBTITLE) settingsSubtitle: string = '';
+  @Computed get settingsSubtitle(): string {
+    return this.mainUi.settingsSubtitle;
+  }
 
   /**
    * 一次性启动提示消费：MSG + SEQ 双键。
@@ -890,10 +1014,18 @@ struct Index {
    * 「MSG 先写、组件后挂」—— initRest 与 loadContent 并行，两种时序都真实存在。
    * @StorageProp 初值同步不触发 @Watch，故补播必须显式调一次。
    */
-  @StorageProp(STORE_STARTUP_HINT_SEQ) @Watch('onStartupHint') startupHintSeq: number = 0;
+  @Computed get startupHintSeq(): number {
+    return this.toastState.startupHintSeq;
+  }
 
-  /** 消费即清 MSG：只弹一次，防下次启动 / 本页重建时重播 */
-  private onStartupHint(): void {
+  /** 消费即清 MSG：只弹一次，防下次启动 / 本页重建时重播（@SyncMonitor 入口） */
+  @SyncMonitor('startupHintSeq')
+  onStartupHint(m: IMonitor): void {
+    this.handleStartupHint();
+  }
+
+  /** 启动提示实际消费（aboutToAppear 补播直调，@SyncMonitor 不响应初始化） */
+  private handleStartupHint(): void {
     const msg: string = AppStorage.get<string>(STORE_STARTUP_HINT_MSG) ?? '';
     if (msg.length > 0) {
       showAppToast(msg, 3500);
@@ -902,36 +1034,40 @@ struct Index {
   }
 
   /**
-   * 点击切页的内容动画时长（ms），喂给 HdsTabs.animationDuration
-   * （修「远距切页过快」）：HDS 定长 300ms，跨多页时速度翻倍。tabItem
-   * onTouch(DOWN) 时按 |目标 - activeTab| 预置缩放时长 —— 按下与点击识别
-   * 之间至少隔一帧（人手按压普遍 50ms+），重渲染必然先于 HDS 起播生效。
-   * 相邻 = BASE(300) 与默认一致；滑动翻页不受影响（见常量注释）。
-   */
-  @State tabSwitchDuration: number = TAB_SWITCH_BASE_MS;
-
-  /**
    * 歌单页多选态镜像：onBackPress 据此判定
    * 「当前页签处于选择模式」—— 选择模式下系统/手势返回先退多选留在应用，
    * 对齐二级页（PlaylistDetail / UpSpacePage）.onBackPressed 的多选优先拦截。
    * 写入口在 PlaylistsPage，本组件只读。
    */
-  @StorageProp(STORE_PL_BAR_SELECTING) plSelecting: boolean = false;
+  @Computed get plSelecting(): boolean {
+    return this.barState.plBarSelecting;
+  }
+
+  /** 唱片架取碟态镜像：onBackPress 判定「返回 = 放回唱片架」而非退出应用 */
+  @Computed get plShelfTaken(): boolean {
+    return this.barState.plShelfTaken;
+  }
 
   /**
    * 歌单页标题行镜像（PlaylistsPage.syncBarState 唯一写入口，本组件只读）：
    * - plSelectedCount：已选歌单数，多选态标题「已选 N」用；
     * - plSubtitle：常规态标题右侧同行统计副行（「N 个歌单 · M 首」，空库空串）。
    */
-  @StorageProp(STORE_PL_BAR_SELECTED_COUNT) plSelectedCount: number = 0;
-  @StorageProp(STORE_PL_BAR_SUBTITLE) plSubtitle: string = '';
+  @Computed get plSelectedCount(): number {
+    return this.barState.plBarSelectedCount;
+  }
+  @Computed get plSubtitle(): string {
+    return this.barState.plBarSubtitle;
+  }
 
   /**
    * 首页搜索入口按钮激活镜像：首页列表停在顶部（搜索框可见）时为 true，
    * 搜索框随内容滚出后为 false —— 标题行右上按钮随之淡入/淡出。
    * 写入口在 HomePage.syncEntryActive，本组件只读（@StorageProp 单向）。
    */
-  @StorageProp(STORE_HOME_SEARCH_ENTRY_ACTIVE) homeEntryActive: boolean = true;
+  @Computed get homeEntryActive(): boolean {
+    return this.searchUi.homeSearchEntryActive;
+  }
 
   /**
    * 首页 chip 条在场镜像：列表偏移 < chips 触栏阈值（分类 chip 条顶缘
@@ -940,27 +1076,20 @@ struct Index {
    * 阈值随快捷卡行显隐动态（见 HomePage.tabsFlipVp），本组件只读。
    * 写入口在 HomePage.syncChipsActive，本组件只读（@StorageProp 单向）。
    */
-  @StorageProp(STORE_HOME_CHIPS_ACTIVE) homeChipsActive: boolean = true;
+  @Computed get homeChipsActive(): boolean {
+    return this.searchUi.homeChipsActive;
+  }
 
   /**
    * 首页分类 tab（推荐 / 排行榜 / 音乐中心）：chip 条（HomeCategoryChips）
-   * 与导航栏三个 tab 图标共享的双向状态（@StorageLink 写穿 —— 图标点击
-   * 切 tab 与 chip 点击完全等价，HomePage @Watch 切内容分支）。
+   * 与导航栏三个 tab 图标共享的双向状态（图标点击回写 STORE_SEARCH_TAB ——
+   * 图标点击切 tab 与 chip 点击完全等价，HomePage @SyncMonitor 切内容分支）。
    */
-  @StorageLink(STORE_SEARCH_TAB) homeTab: string = 'recommend';
-
-  /**
-    * 路由栈注入：@Consume('navPathStack') 的子组件可拿到与
-    * HdsNavigation 同一份栈实例；当前子页面经 NavStackHolder 静态单例访问
-   * （等价同一份），此 @Provide 为标准注入通道预留，避免子组件再依赖
-   * service 层单例。
-   */
-  @Provide('navPathStack') navPathStack: NavPathStack = NavStackHolder.stack;
+  @Computed get homeTab(): string {
+    return this.searchUi.searchTab;
+  }
 
   private tabController: HdsTabsController = new HdsTabsController();
-
-  /** 本次屏幕滑动是否已消费（一次手势只触发一次收/放） */
-  private screenPanConsumed: boolean = false;
 
   /** 主窗口句柄，只用于注销 avoidAreaChange 监听 */
   private mainWindow: window.Window | null = null;
@@ -994,13 +1123,11 @@ struct Index {
     // 只挂一次；先于任何子页 push 挂载，冷启动即生效。
     NavStackHolder.setupInterception();
     // 桌面卡片拉起播放页补刀：卡片 router 冷启动时 want 解析（onCreate）先于
-    // 本页挂载，@StorageProp 初值同步不触发 @Watch —— 显式同步当前 seq 再比对消费。
-    // @StorageProp 从 AppStorage 的同步可能晚于 aboutToAppear，直接读存储更稳。
-    this.cardOpenPlayerSeq = AppStorage.get<number>(STORE_CARD_OPEN_PLAYER_SEQ) ?? 0;
+    // 本页挂载 —— 显式读 AppStorage 比对消费（consumeCardOpenSeq 内直读存储，
+    // StoreSync 此刻尚未挂载，@Computed 镜像不可用）。
     this.consumeCardOpenSeq();
     // 蓝牙权限申请信号补刀（同上一条的双时序问题）：卡片冷启动自动续播等
-    // 「信号先写、本页后挂」场景，@StorageProp 初值同步不触发 @Watch。
-    this.btPermReqSeq = AppStorage.get<number>(STORE_BT_PERM_REQ_SEQ) ?? 0;
+    // 「信号先写、本页后挂」场景。
     this.consumeBtPermRequest();
     // 断点要先于子页注册：register 会同步把当前断点写进 AppStorage，
     // 各 Tab 页 aboutToAppear 时的 @StorageProp 初始值就是正确断点，首帧不跳变。
@@ -1037,24 +1164,39 @@ struct Index {
     const initBp: string | undefined = AppStorage.get<string>(BreakpointConstants.CURRENT_BREAKPOINT);
     AppStorage.setOrCreate(STORE_MINI_BAR_EXPANDED,
       initBp !== undefined && initBp !== BreakpointConstants.BREAKPOINT_SM);
+    // 精简模式启动即落在歌单页（唯一一级页），避免首帧 activePhysical 映射为 -1
+    if (this.liteMode) {
+      AppStorage.setOrCreate(STORE_ACTIVE_TAB, TAB_PLAYLISTS);
+    }
     setTimeout((): void => {
       if (!this.miniBarApplied) {
         this.miniBarApplied = true;
         // 补初始样式（部分版本上 miniBarStyle 初始值不生效，
         // 100ms 由控制器按实际态补一次）：仅手机宽度补折叠
         //（≥600vp 时 applyMiniBarStyle 无效——HDS 固定展开，全局状态也在上面置过 true 了）。
-        if (this.currentBreakpoint === BreakpointConstants.BREAKPOINT_SM) {
+        // 精简模式主壳无 miniBar（由 SubPagePlayBar 常驻展开），不做收放补刀。
+        if (!this.liteMode && this.currentBreakpoint === BreakpointConstants.BREAKPOINT_SM) {
           this.tabController.applyMiniBarStyle(HdsBarStyle.COLLAPSE);
         }
         // 非受控 index（见 activeTab 注释）的代价 = 冷启动不再自动落回上次页签，
         // 这里一次性恢复（activeTab 未持久化时恒为 0，守卫跳过；持久化过则恢复）。
         // 拾音 / 设置页签可隐藏：物理下标经映射层换算；上次停留的页签本次启动
         // 已隐藏（physicalIndexOf < 0）时回首页，不越界 changeIndex。
-        if (this.activeTab !== TAB_SEARCH) {
+        if (this.liteMode) {
+          const lp: number = this.physicalIndexOf(TAB_PLAYLISTS);
+          if (lp >= 0) {
+            this.tabController.changeIndex(lp);
+          }
+        } else {
           const physical: number = this.physicalIndexOf(this.activeTab);
           if (physical < 0) {
-            this.activeTab = TAB_SEARCH;
-          } else {
+            const fallback: number = this.showHomeTab ? TAB_SEARCH : TAB_PLAYLISTS;
+            AppStorage.setOrCreate(STORE_ACTIVE_TAB, fallback);
+            const fbPhysical: number = this.physicalIndexOf(fallback);
+            if (fbPhysical > 0) {
+              this.tabController.changeIndex(fbPhysical);
+            }
+          } else if (this.activeTab !== TAB_SEARCH || !this.showHomeTab) {
             this.tabController.changeIndex(physical);
           }
         }
@@ -1071,9 +1213,15 @@ struct Index {
     setTimeout((): void => {
       maybeShowWhatsNew();
     }, 1500);
+    // 启动静默检查更新：再延 3s（在 What's New 之后）进一步避让冷启动峰值，
+    // 不与首屏渲染 / 预热抢网络；maybeAutoCheckUpdate 内部 24h 节流 + 全量
+    // catch 静默，绝不打扰启动。
+    setTimeout((): void => {
+      maybeAutoCheckUpdate();
+    }, 3000);
     // 一次性启动提示补播：MSG 已写而本组件后挂的场景；
-    // @StorageProp 初值同步不触发 @Watch，见 startupHintSeq 注释
-    this.onStartupHint();
+    // @SyncMonitor 不响应初始化，见 startupHintSeq 注释
+    this.handleStartupHint();
   }
 
   /**
@@ -1087,9 +1235,13 @@ struct Index {
    * 宽屏路径只同步全局展开态（PlayBar 非 SM 下 bodyVisible
    * 恒 true，不依赖 miniBar 槽位语义）。
    */
-  private onBreakpointChanged(): void {
+  @SyncMonitor('currentBreakpoint')
+  onBreakpointChanged(m: IMonitor): void {
     // 诊断日志（折叠屏「点 miniBar 不跳转」排查）：断点切换与状态对齐的完整现场
     console.info(`[Index] breakpoint -> ${this.currentBreakpoint}, miniBarExpanded=${this.miniBarExpandedNow()}, applied=${this.miniBarApplied}`);
+    if (this.liteMode) {
+      return;
+    }
     if (this.currentBreakpoint === BreakpointConstants.BREAKPOINT_SM) {
       if (this.miniBarApplied) {
         this.tabController.applyMiniBarStyle(
@@ -1125,6 +1277,11 @@ struct Index {
   onBackPress(): boolean {
     if (this.playerOpen || this.playerOverlayMounted) {
       this.closePlayer();
+      return true;
+    }
+    if (this.activeTab === TAB_PLAYLISTS && this.plShelfTaken) {
+      AppStorage.setOrCreate(STORE_PL_SHELF_EXIT_REQUEST,
+        (AppStorage.get<number>(STORE_PL_SHELF_EXIT_REQUEST) ?? 0) + 1);
       return true;
     }
     if (this.activeTab === TAB_PLAYLISTS && this.plSelecting) {
@@ -1207,7 +1364,8 @@ struct Index {
    * （STORE_WINDOW_WIDTH_VP / STORE_WINDOW_HEIGHT_VP，@StorageLink 直写）。
    *
    * 写点：bindAvoidArea 挂接时校准一次 + windowSizeChange 持续回写
-   * （EntryAbility 启动首发兜底冷启动首帧）。取**整窗 rect**而非任何组件
+   * （AppStorage 直写，V2：宽高是 @Computed 只读镜像，StoreSync 回灌域类；
+   * EntryAbility 启动首发兜底冷启动首帧）。取**整窗 rect**而非任何组件
    * area：下滑收起终点 / 播放页横屏分支阈值都按整窗语义消费。
    */
   private applyWindowSize(win: window.Window): void {
@@ -1217,10 +1375,10 @@ struct Index {
       const wVp: number = ui.px2vp(rect.width);
       const hVp: number = ui.px2vp(rect.height);
       if (wVp > 0) {
-        this.windowWidthVp = wVp;
+        AppStorage.setOrCreate(STORE_WINDOW_WIDTH_VP, wVp);
       }
       if (hVp > 0) {
-        this.windowHeightVp = hVp;
+        AppStorage.setOrCreate(STORE_WINDOW_HEIGHT_VP, hVp);
       }
     } catch (e) {
       const msg: string = e instanceof Error ? `${e.name}: ${e.message}` : JSON.stringify(e);
@@ -1310,6 +1468,7 @@ struct Index {
     // 内容键：本样式的全部语义输入（见 cachedFloatingStyle 注释）。
     // 展开态用非响应式读（miniBarExpandedNow）—— 收放翻转本身不触发本页重渲染。
     const expandedNow: boolean = this.miniBarExpandedNow();
+    const lite: boolean = this.liteMode;
     // 悬浮栏水平锚定（dumpLayout 实测定论）：HDS 悬浮页签栏是**底左锚定** ——
     // barSideMargin 只是胶囊左缘缩进，不是两侧对称边距；带 miniBar 时 HDS
     // 自动两胶囊对称散开（整体居中），队列空时单胶囊贴左、大屏右侧空出几百 vp
@@ -1334,9 +1493,39 @@ struct Index {
       + `|${this.materialTier}`
       + `|${this.themePrimary}|${this.barLayout}|${this.queue.length > 0 ? 1 : 0}`
       + `|${expandedNow ? 1 : 0}|${sideMargin ?? 0}`
-      + `|${this.subPageActive ? 1 : 0}|${this.visibleTabCount()}`;
+      + `|${this.subPageActive ? 1 : 0}|${this.visibleTabCount()}`
+      + `|${lite ? 1 : 0}`;
     if (this.cachedFloatingStyle !== null && this.cachedFloatingStyleKey === key) {
+      // 诊断日志（迷你栏 2Hz 闪烁排查）：本方法在 phoneShell 构建期被调用，
+      // 调用频率 = Index 重渲染频率；HIT = 键未变复用旧样式对象。
+      console.info('[Index] barStyle: HIT');
       return this.cachedFloatingStyle;
+    }
+    // 诊断日志（迷你栏 2Hz 闪烁排查）：键变化产生新样式对象 → HdsTabs 受控重建。
+    console.info(`[Index] barStyle: MISS key=${key}`);
+    if (lite) {
+      // 精简模式：隐藏页签胶囊（barOpacity 0 + 2vp 宽，复用二级页悬浮栏同款手段），
+      // 不挂 miniBar —— 底部常驻展开迷你栏统一由 SubPagePlayBar 接管。
+      const liteStyle: HdsTabsFloatingStyle = {
+        barOpacity: 0,
+        barWidth: {
+          smallWidth: 2,
+          mediumWidth: 2,
+          largeWidth: 2
+        },
+        barSideMargin: 0,
+        barBottomMargin: BAR_BOTTOM_MARGIN + (this.navBarBottom > 0
+          ? this.navBarBottom
+          : this.navIndicatorBottom),
+        systemMaterialEffect: {
+          materialType: MaterialTokens.barMaterialType(),
+          materialLevel: MaterialTokens.materialLevel()
+        },
+        lightColor: MaterialCompat.withAlpha(this.themePrimary, GLOW_ALPHA)
+      };
+      this.cachedFloatingStyle = liteStyle;
+      this.cachedFloatingStyleKey = key;
+      return liteStyle;
     }
     const style: HdsTabsFloatingStyle = {
       // 胶囊完整浮在系统底部控件上方、与屏幕底缘留出明显空隙（对齐华为音乐观感）。
@@ -1381,7 +1570,7 @@ struct Index {
     // GEOMETRY_ID_PLAYER_DISC / _SURFACE 锚点（geometryTransition id 全窗口
     // 必须唯一）。返回首页 subPageActive 翻 false → key 变化 → 新样式对象 →
     // HdsTabs 受控重建，miniBar 随胶囊恢复。
-    if (this.queue.length > 0 && !this.subPageActive) {
+    if (this.queue.length > 0 && !this.subPageActive && !lite) {
       const mini: HdsTabsMiniBar = {
         miniBarBuilder: (): void => {
           this.PlayBarHost();
@@ -1465,6 +1654,10 @@ struct Index {
    * 已在目标态为无操作。收放走 applyMiniBarStyle 既有相位链，动画零新增。
    */
   private onScreenPanDirection(up: boolean): void {
+    // 精简模式迷你栏常驻展开（SubPagePlayBar standalone），不响应收放手势
+    if (this.liteMode) {
+      return;
+    }
     // 设置「自动展开收起」关闭：全屏滑动手势不触发收放（显式交互不受影响）
     if (!this.miniBarAutoExpand) {
       return;
@@ -1503,63 +1696,12 @@ struct Index {
   }
 
   /**
-   * 页签内容：SymbolGlyph 图标 + 文字，选中态品牌粉、未选中次要色。
-   *
-   * ⚠️ 参数**只传静态字面量**（下标 / 文案 / 图标资源），选中的判断在 Builder 内部现算。
-   * 带参 @Builder 是**值传递**，把状态变量当参数传进来时，状态变化不会刷新其内部 UI
-   * （典型症状：同一行里一半控件正常、一半失灵）。
+   * 页签条（tabItem）与切页动画时长预置已随 HdsTabs 一并迁入
+   * `components/MainTabsShell.ets` —— 那边读 activePhysical / themePrimary /
+   * playerOpen，本页只负责物理↔逻辑下标换算与状态回写。
    */
-  @Builder
-  tabItem(index: number, label: string, icon: Resource) {
-    Column({ space: 2 }) {
-      SymbolGlyph(icon)
-        .fontSize(22)
-        .fontColor([this.activeTab === index ? this.themePrimary : $r('sys.color.font_secondary')])
-      Text(label)
-        .fontSize(11)
-        .fontWeight(FontWeight.Medium)
-        .fontColor(this.activeTab === index ? this.themePrimary : $r('sys.color.font_secondary'))
-    }
-    .alignItems(HorizontalAlign.Center)
-    .justifyContent(FlexAlign.Center)
-    .height('100%')
-     // 播放页展开时页签图标淡出：与容器向四周扩大
-     // 同一条 700ms animateTo（playerOpen 在打开/收起主动画闭包内翻转）——
-    // HdsTabs 底座不销毁，只是图标逐步衰减。
-    .opacity(this.playerOpen ? 0 : 1)
-     // 按下即预置切页动画时长（修「远距切页过快」）：DOWN 发生在
-    // 点击识别前一帧以上，重渲染先把缩放后的 animationDuration 落到 HdsTabs，
-    // HDS 处理点击起播时读到的就是新值。index 是字面量参数，闭包捕获安全。
-    .onTouch((event: TouchEvent): void => {
-      if (event.type === TouchType.Down) {
-        this.presetTabSwitchDuration(index);
-      }
-    })
-  }
-
-  /**
-   * 按点击目标预置切页动画时长：跨度 ≤1 → BASE(300，与默认一致)；
-   * 跨度 n → BASE + (n-1)*STEP，封顶 MAX。点当前页签（跨度 0）不切页，
-   * 预置 BASE 只是保持基线。快速连点时 activeTab 尚未回写（onChange 在
-   * 动画完成后才触发），距离按旧起点算，误差最多一档时长，可接受。
-   * 跨度按**物理下标**算：隐藏拾音后 歌单→设置 物理相邻，不放大到 420ms；
-   * 目标 / 当前页签不在可见序列（-1，理论不可达）时回落 BASE。
-   */
-  private presetTabSwitchDuration(target: number): void {
-    const fromPhysical: number = this.physicalIndexOf(this.activeTab);
-    const toPhysical: number = this.physicalIndexOf(target);
-    if (fromPhysical < 0 || toPhysical < 0) {
-      this.tabSwitchDuration = TAB_SWITCH_BASE_MS;
-      return;
-    }
-    const distance: number = Math.abs(toPhysical - fromPhysical);
-    if (distance <= 1) {
-      this.tabSwitchDuration = TAB_SWITCH_BASE_MS;
-      return;
-    }
-    this.tabSwitchDuration = Math.min(
-      TAB_SWITCH_BASE_MS + (distance - 1) * TAB_SWITCH_STEP_MS,
-      TAB_SWITCH_MAX_MS);
+  private tabBarMovedNote(): void {
+    // 纯说明占位：真正的实现在 MainTabsShell
   }
 
   @Builder
@@ -1632,23 +1774,20 @@ struct Index {
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .layoutWeight(1)
       } else if (this.activeTab === TAB_PLAYLISTS) {
-        Row({ space: 6 }) {
-          Text(this.tabTitleText())
-            .fontSize(22)
-            .fontWeight(FontWeight.Bold)
-            .fontColor($r('app.color.text_primary'))
-            .maxLines(1)
-          if (this.plSubtitle.length > 0) {
-            Text(this.plSubtitle)
-              .fontSize(14)
-              .fontColor($r('app.color.text_secondary'))
-              .maxLines(1)
-              .flexShrink(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-          }
-        }
-        .layoutWeight(1)
-        .alignItems(VerticalAlign.Center)
+        // 歌单页常规态：仅标题（导航栏不显示统计副标题；视图切换在右侧 ⋮ 菜单）
+        Text(this.tabTitleText())
+          .fontSize(22)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(1)
+          // 首页隐藏且设置页签也被隐藏时的恢复兜底：长按歌单标题恢复设置页签
+          .gesture(
+            LongPressGesture({ repeat: false, duration: 500 })
+              .onAction((): void => {
+                this.restoreSettingsTab();
+              })
+          )
+        Blank()
       } else {
         // 设置页：标题右侧补 13fp 副行（版本号 · 登录态），版式对齐歌单页 plSubtitle。
         // ⚠️ 歌单页那行 14fp 不动 —— 本轮字阶 / 颜色修订只覆盖设置页内。
@@ -1696,6 +1835,21 @@ struct Index {
     return dayGreeting(new Date().getHours());
   }
 
+  /** 长按标题恢复被隐藏的设置页签（首页 / 歌单页标题均可触发） */
+  private restoreSettingsTab(): void {
+    if (this.showSettingsTab) {
+      return;
+    }
+    // 先把 activeTab 指到设置（此时设置页签尚不可见，写穿不触发切换），
+    // 镜像翻转后 onTabVisibilityChanged 的重锚据此落到设置页签。
+    AppStorage.setOrCreate(STORE_ACTIVE_TAB, TAB_SETTINGS);
+    AppPreferences.updateSettings((s: AppSettings): void => {
+      s.showSettingsTab = true;
+    });
+    AppStorage.setOrCreate(STORE_SHOW_SETTINGS_TAB, true);
+    showAppToast('设置页签已恢复', 1500);
+  }
+
   /**
    * 首页标题行（TAB_SEARCH，MusicHome HomeTopBar 落地）：
    * 「BiliMusic」标题 + 时间段问候语 + 右上搜索按钮。标题 / 问候语保持自然宽
@@ -1727,17 +1881,7 @@ struct Index {
           .gesture(
             LongPressGesture({ repeat: false, duration: 500 })
               .onAction((): void => {
-                if (this.showSettingsTab) {
-                  return;
-                }
-                // 先把 activeTab 指到设置（此时设置页签尚不可见，写穿不触发切换），
-                // 镜像翻转后 onTabVisibilityChanged 的重锚据此落到设置页签。
-                this.activeTab = TAB_SETTINGS;
-                AppPreferences.updateSettings((s: AppSettings): void => {
-                  s.showSettingsTab = true;
-                });
-                AppStorage.setOrCreate(STORE_SHOW_SETTINGS_TAB, true);
-                showAppToast('设置页签已恢复', 1500);
+                this.restoreSettingsTab();
               })
           )
         Text(this.timeGreeting())
@@ -1770,19 +1914,23 @@ struct Index {
       Blank()
       // 右上搜索按钮：入口式搜索框滚出视口后条件挂载 + OPACITY 转场淡入
       //（同上方图标组：隐藏态零占位，不挤左侧标题 / 问候语）。
+      // push 携带 SearchLongTakeParam：SearchPage 转场代理据此从本按钮
+      // 矩形做一镜到底展开（id 供 getRectangleById 实时查询）；
+      // 本按钮因滚出视口条件卸载时，SearchPage 查询失败自动回退横滑。
       if (!this.homeEntryActive) {
         Button() {
           SymbolGlyph($r('sys.symbol.magnifyingglass'))
             .fontSize(20)
             .fontColor([$r('app.color.text_primary')])
         }
+        .id('home_title_search_btn')
         .type(ButtonType.Circle)
         .width(40)
         .height(40)
         .backgroundColor(Color.Transparent)
         .transition(TransitionEffect.OPACITY.animation({ duration: 200, curve: Curve.EaseOut }))
         .onClick((): void => {
-          NavStackHolder.push('Search', undefined);
+          NavStackHolder.push('Search', new SearchLongTakeParam('home_title_search_btn', 20, false));
         })
       }
     }
@@ -1800,7 +1948,7 @@ struct Index {
    * 选中态主题粉、未选中次级文字色，点击写 homeTab 切 tab。
    */
   @Builder
-  private HomeNavTabIcon(item: CategoryChipUi) {
+  HomeNavTabIcon(item: CategoryChipUi) {
     Button() {
       Image(item.icon)
         .width(20)
@@ -1814,7 +1962,8 @@ struct Index {
     .height(40)
     .backgroundColor(Color.Transparent)
     .onClick((): void => {
-      this.homeTab = item.key;
+      // V2：homeTab 是 @Computed 只读镜像，回写走 AppStorage（StoreSync 自动镜像回域类）
+      AppStorage.setOrCreate(STORE_SEARCH_TAB, item.key);
     })
   }
 
@@ -1906,6 +2055,10 @@ struct Index {
 
   build() {
     Stack() {
+      // V2 域状态镜像同步器（0x0 不可见）：AppStorage → @ObservedV2 域类单例，
+      // 供 V2 组件订阅（V1→V2 迁移桥，见 common/state/StoreSync.ets）。
+      StoreSync()
+
       // 壳形态：sm/md/lg 全形态统一 phoneShell（HdsTabs 沉浸光感浮动底栏）。
       // AppToast / AppDialogHost 全局宿主挂壳外。
       this.phoneShell()
@@ -1914,7 +2067,8 @@ struct Index {
       // 非空时挂载，盖在壳之上、播放页 overlay 之下（overlay 打开时被其盖住）；
       // 同帧互斥摘除 miniBar（见 subPageActive 注释）。栏外空白
       // 区点击穿透（组件外层 Transparent），列表照常可点可滚。
-      if (this.queue.length > 0 && this.subPageActive) {
+      // 精简模式：歌单页（一级页）也常驻复用这支展开态悬浮播放栏
+      if (this.queue.length > 0 && (this.subPageActive || this.liteMode)) {
         SubPagePlayBar()
       }
 
@@ -1938,10 +2092,42 @@ struct Index {
       // 版本更新内容弹窗宿主（What's New）：同 AppDialogHost，仅承载 controller
       //（首启触发与「关于」页历史入口都经 components/WhatsNewDialog.ets 的模块级函数）
       WhatsNewDialogHost()
+
+      // 应用内更新弹窗宿主：同 WhatsNewDialogHost，仅承载 controller
+      //（发现新版本写 STORE_UPDATE_INFO，写入方 service/AppUpdater.ets）
+      UpdateDialogHost()
     }
     .width('100%')
     .height('100%')
     .backgroundColor($r('app.color.bg_page'))
+    // PC / 2in1 键盘支持：根容器可获焦（PC 下作为默认焦点），接收单键 onKeyEvent；
+    // Ctrl 组合键走 keyboardShortcut（挂载即响应，不依赖组件获焦）。
+    // ⚠️ focusable 必须恒为 true：显式 focusable(false) 会让整棵子树的
+    // TextInput 全部不可获焦（搜索框 / 登录页等输入框点不进、键盘不弹）。
+    // 非 PC 下 defaultFocus(false) 按文档无效，不影响手机初始焦点。
+    .focusable(true)
+    .defaultFocus(IS_PC_DEVICE)
+    .onKeyEvent((event: KeyEvent): void => {
+      PcShortcuts.handleKeyEvent(event);
+    })
+    .keyboardShortcut('f', [ModifierKey.CTRL], (): void => {
+      PcShortcuts.openSearch();
+    })
+    .keyboardShortcut('l', [ModifierKey.CTRL], (): void => {
+      PcShortcuts.toggleLikeCurrent();
+    })
+    .keyboardShortcut('1', [ModifierKey.CTRL], (): void => {
+      PcShortcuts.switchTab(0);
+    })
+    .keyboardShortcut('2', [ModifierKey.CTRL], (): void => {
+      PcShortcuts.switchTab(1);
+    })
+    .keyboardShortcut('3', [ModifierKey.CTRL], (): void => {
+      PcShortcuts.switchTab(2);
+    })
+    .keyboardShortcut('4', [ModifierKey.CTRL], (): void => {
+      PcShortcuts.switchTab(3);
+    })
     // ⚠️ 根容器**不加** padding-bottom。加了会把 Tabs 内容区整体截短 safeBottom，
     // 首页（搜索页）的列表就铺不到屏幕最底 —— 与「布局区域延伸到底部手势条下方」矛盾。
     // 底部避让改由悬浮页签栏（barBottomMargin）、迷你条（padding-bottom）、
@@ -1963,82 +2149,35 @@ struct Index {
         // 根容器 Navigation → HdsNavigation（同签名平替），
         // 由根 HdsNavigation 统一渲染顶栏。
         HdsNavigation(NavStackHolder.stack) {
-          HdsTabs({ controller: this.tabController }) {
-            TabContent() {
-              HomePage()
-            }.tabBar(this.tabItem(0, '首页', $r('sys.symbol.house')))
-
-            TabContent() {
-              PlaylistsPage()
-            }.tabBar(this.tabItem(1, '歌单', $r('sys.symbol.list_bullet')))
-
-            // 拾音 / 设置页签可隐藏（外观设置开关）：条件渲染 TabContent，
-            // 物理下标由映射层（physicalIndexOf / logicalIndexOf）换算，
-            // activeTab 恒存逻辑 id，两页页内逻辑零改动。
-            if (this.showDiaryTab) {
-              TabContent() {
-                ListenDiaryPage()
-              }.tabBar(this.tabItem(2, '拾音', $r('sys.symbol.waveform_path_ecg_heart')))
-            }
-
-            if (this.showSettingsTab) {
-              TabContent() {
-                SettingsPage()
-              }.tabBar(this.tabItem(3, '设置', $r('sys.symbol.gearshape')))
-            }
-          }
-          .vertical(false)
-          .barPosition(BarPosition.End)
-          .barMode(BarMode.Fixed)
-          // 切页动画时长按跨度缩放（修「远距切页过快」）：值由
-          // tabItem onTouch(DOWN) 预置（见 tabSwitchDuration 注释），相邻 300ms
-          // 与默认一致，远距 420/540ms 封顶；仅管点击切页，滑动翻页走弹簧曲线。
-          .animationDuration(this.tabSwitchDuration)
-          // 内容延伸到页签栏下方：列表滚动时从悬浮胶囊的材质下透出
-          .barOverlap(true)
-          // 非受控 index（受控 index 会致「切页签迷你栏闪烁/唱片重置」）：
-          // 受控 index（index: this.activeTab）→ 每次切页签 onChange 回写
-          // activeTab → Index 重渲染 → HdsTabs 收到新 index 属性 → HDS 重排
-          // 整条悬浮栏（含 miniBar 槽位）→ PlayBar 销毁重建（唱片 animator
-          // 重建回正 + 胶囊闪动；barFloatingStyle 内容键缓存只挡住了样式对象
-          // 重建那条路，挡不住这条）。切页签完全交给 HDS 内部状态，onChange 只
-          // 回写 activeTab 驱动页签标题 / 拾音页门控，不再回灌属性 → HdsTabs
-          // 属性恒定 → 悬浮栏不重排。冷启动恢复上次页签由 aboutToAppear 的
-          // 100ms 延迟块一次性 changeIndex()。
-          .onChange((index: number): void => {
-            // 物理下标 → 逻辑 id 后回写（拾音 / 设置可隐藏，两者不再恒等）；
-            // 越界回调（重锚竞态，理论不可达）守卫跳过，保住旧值。
-            const logical: number = this.logicalIndexOf(index);
-            if (logical >= 0) {
-              this.activeTab = logical;
+          // ⚠️ HdsTabs 必须住在 MainTabsShell 里，**不要**再搬回本方法内联：
+          // `.barFloatingStyle()` 是自定义属性 setter，ArkUI 不做值比较 —— Index 每
+          // build 一次，setter 就重跑一次，HDS 随之重放整条悬浮胶囊（含 miniBar 槽位），
+          // 槽位里的 PlayBar 销毁重建。抽成子组件后，Index 因播放器状态（队列 / 曲目 /
+          // 播放态 / 卡片与详情加载）重渲染时 @Param 引用不变 → 子组件不重渲染 →
+          // 属性链不重跑 → 起播零闪烁。详见 components/MainTabsShell.ets 文件头。
+          MainTabsShell({
+            floatingStyle: this.barFloatingStyle(),
+            controller: this.tabController,
+            activePhysical: this.physicalIndexOf(this.activeTab),
+            themePrimary: this.themePrimary,
+            playerOpen: this.playerOpen,
+            showHomeTab: this.showHomeTab,
+            showDiaryTab: this.showDiaryTab,
+            showSettingsTab: this.showSettingsTab,
+            liteMode: this.liteMode,
+            onTabChanged: (physical: number): void => {
+              // 物理下标 → 逻辑 id 后回写（拾音 / 设置可隐藏，两者不再恒等）；
+              // 越界回调（重锚竞态，理论不可达）守卫跳过，保住旧值。
+              const logical: number = this.logicalIndexOf(physical);
+              if (logical >= 0) {
+                // V2：activeTab 是 @Computed 只读镜像，回写走 AppStorage（StoreSync 自动镜像回域类）
+                AppStorage.setOrCreate(STORE_ACTIVE_TAB, logical);
+              }
+            },
+            onPan: (up: boolean): void => {
+              this.onScreenPanDirection(up);
             }
           })
-          .barFloatingStyle(this.barFloatingStyle())
-          .width('100%')
-          .height('100%')
-          // 屏幕滑动收/放（全屏手势）：上滑展开、
-          // 下滑收起，超过 SCREEN_PAN_TRIGGER_VP 判定一次意图
-          // （screenPanConsumed 防连发）。parallelGesture = 与子组件手势**并行
-          // 响应**：四个页签页 List 的竖向滚动照常进行，滑动同时触发收放
-          // （用户明确选定的取舍——正常浏览列表也会收放，太灵敏调大阈值）。
-          // 挂 HdsTabs 而非外层根 Stack：push 出的 NavDestination（播放页等）
-          // 不在 HdsTabs 子树内，其滑动手势不会误触迷你栏收放。
-          .parallelGesture(PanGesture({ fingers: 1, direction: PanDirection.Vertical, distance: SCREEN_PAN_TRIGGER_VP })
-            .onActionStart((): void => {
-              this.screenPanConsumed = false;
-            })
-            .onActionUpdate((event: GestureEvent): void => {
-              if (this.screenPanConsumed) {
-                return;
-              }
-              if (event.offsetY <= -SCREEN_PAN_TRIGGER_VP) {
-                this.screenPanConsumed = true;
-                this.onScreenPanDirection(true);
-              } else if (event.offsetY >= SCREEN_PAN_TRIGGER_VP) {
-                this.screenPanConsumed = true;
-                this.onScreenPanDirection(false);
-              }
-            }))
           // ⚠️ 这里**不再**加 padding({ top: safeTop })：状态栏避让下放到各 Tab 页的
           // 固定栏（材质 Row 内部 padding.top = safeTop），让材质从 y=0 铺起覆盖状态栏。
           // NavDestination 子页不参与 HdsTabs 布局，本来就不受这里的 padding 影响。

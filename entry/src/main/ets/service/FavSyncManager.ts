@@ -374,6 +374,11 @@ export class FavSyncManager {
     // 映射成 Track
     const tracks: Track[] = [];
     let invalidCount: number = 0;
+    /** 镜像内绝不允许重复 track.id：PlaylistDetail 的 LazyForEach keyGenerator 用
+     *  track.id，重复 key 会在滚动复用时串行（后面的行显示成别的视频、点击播错）。
+     *  API 层已对两条通道去重，这里按首次出现再兜一道（防上游回归），并留诊断计数。 */
+    const seenTrackIds: Set<string> = new Set<string>();
+    let dupDropped: number = 0;
     if (res.usedIdsChannel) {
       /**
        * 两段式通道（移植自 BBPlayer）：`items` 只含**本轮新拉到的详情**，
@@ -386,6 +391,11 @@ export class FavSyncManager {
       }
       for (let i = 0; i < res.orderedBvids.length; i++) {
         const bvid: string = res.orderedBvids[i];
+        if (seenTrackIds.has(bvid)) {
+          dupDropped = dupDropped + 1;
+          continue;
+        }
+        seenTrackIds.add(bvid);
         const d: FavResourceItem | undefined = detailMap.get(bvid);
         if (d !== undefined) {
           tracks.push(mapFavItem(d, folder.title));
@@ -401,6 +411,11 @@ export class FavSyncManager {
       // 兜底通道：`items` 即全量
       for (let i = 0; i < res.items.length; i++) {
         const it: FavResourceItem = res.items[i];
+        if (seenTrackIds.has(it.bvid)) {
+          dupDropped = dupDropped + 1;
+          continue;
+        }
+        seenTrackIds.add(it.bvid);
         if (!it.invalid) {
           tracks.push(mapFavItem(it, folder.title));
         } else {
@@ -430,7 +445,7 @@ export class FavSyncManager {
     console.info(`fav sync: folder ${mediaId}(${folder.title}) mediaCount=${folder.mediaCount}`
       + ` channel=${res.usedIdsChannel ? 'ids' : 'pages'} pages=${res.pages} reported=${res.reportedTotal}`
       + ` ordered=${res.orderedBvids.length} hidden=${res.hiddenBvids.length} raw=${res.items.length}`
-      + ` invalid=${invalidCount} tracks=${tracks.length} local=${localCount}`
+      + ` invalid=${invalidCount} tracks=${tracks.length} local=${localCount} dupDropped=${dupDropped}`
       + ` complete=${res.complete} sizeOk=${sizeOk} emptySuspect=${emptySuspect}`
       + ` pushPending=${pushPendingForFolder} allowDelete=${allowDelete}`);
 

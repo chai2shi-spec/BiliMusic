@@ -14,9 +14,9 @@
  *   [全选][完成][⋮]，重试 / 加入歌单 / 删除收进 ⋮ 菜单（enabled 门控置灰，
  *   页面方法内 toast 校验保留作第二道兜底），标题行左侧由页面渲染「已选 N」。
  *
- * - 状态：不读页面 @State（跨组件不可见），统一 @StorageProp 订阅
+ * - 状态：不读页面 @Local（跨组件不可见），统一经域类单例订阅
  *   DownloadsPage 推到 AppStorage 的镜像键（STORE_DL_BAR_*，唯一写入口
- *   DownloadsPage.syncBarState / refreshQueueFlags）。
+ *   DownloadsPage.syncBarState / refreshQueueFlags，StoreSync 分发到 DownloadsState）。
  * - 动作：经 TabScrollerHolder 静态回调转交页面私有方法执行（页面注册）。
  * - ⚠️ ⋮ 菜单必须用 bindMenu **isShow 态驱动重载**（API 11）：宿主 Button
  *   自带 onClick 手势，无 isShow 的重载靠「点击锚点」触发，子节点赢得
@@ -28,17 +28,8 @@
 import { TabScrollerHolder } from '../service/TabScrollerHolder';
 import { BUTTON_RADIUS_VP } from '../common/constants/InteractionConstants';
 import { ButtonMaterialModifier, makeButtonMaterialModifier } from '../utils/HeaderBarMaterial';
-import {
-  STORE_DL_BAR_SELECTING,
-  STORE_DL_BAR_ALL_SELECTED,
-  STORE_DL_BAR_SELECTED_COUNT,
-  STORE_DL_BAR_CAN_RETRY,
-  STORE_DL_BAR_QUEUE_ACTIVE,
-  STORE_DL_BAR_QUEUE_PAUSED,
-  STORE_DOWNLOAD_PAUSED,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE
-} from '../common/Constants';
+import { DownloadsState } from '../common/state/DownloadsState';
+import { ThemeState } from '../common/state/ThemeState';
 
 /** 多选动作组淡入淡出时长 */
 const DL_SELECT_FADE_MS: number = 250;
@@ -50,21 +41,43 @@ const DL_SELECT_FADE_MS: number = 250;
  * 保留 250ms OPACITY 进出过渡（否则多选进出「闪一下」）。
  * 有任务才显示，可见性由 DownloadsPage.dlTrailing 门控（tasks.length）。
  */
-@Component
+@ComponentV2
 export struct DlSelectToggle {
-  @StorageProp(STORE_DL_BAR_SELECTING) selecting: boolean = false;
+  downloads: DownloadsState = DownloadsState.instance();
+  theme: ThemeState = ThemeState.instance();
+
+  @Computed
+  get selecting(): boolean {
+    return this.downloads.dlBarSelecting;
+  }
   /** 全选态：动作组「全选 / 取消全选」文案切换（页面 syncBarState 推送） */
-  @StorageProp(STORE_DL_BAR_ALL_SELECTED) allSelected: boolean = false;
+  @Computed
+  get allSelected(): boolean {
+    return this.downloads.dlBarAllSelected;
+  }
   /** 已选数量：多选 ⋮ 菜单「加入歌单 / 删除」置灰门控（页面 syncBarState 推送） */
-  @StorageProp(STORE_DL_BAR_SELECTED_COUNT) selectedCount: number = 0;
+  @Computed
+  get selectedCount(): number {
+    return this.downloads.dlBarSelectedCount;
+  }
   /** 任务表存在失败项：多选 ⋮ 菜单「重试」置灰门控（页面 syncBarState 推送） */
-  @StorageProp(STORE_DL_BAR_CAN_RETRY) canRetry: boolean = false;
+  @Computed
+  get canRetry(): boolean {
+    return this.downloads.dlBarCanRetry;
+  }
   /** 主题色运行时值：图标 / 浅底跟随切色刷新 */
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   private buttonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
   /** 多选态 ⋮ 菜单开关（isShow 态驱动 bindMenu；onDisappear 复位，见文件头注释） */
-  @State selectMenuOpen: boolean = false;
+  @Local selectMenuOpen: boolean = false;
 
   /**
    * 多选态 ⋮ 菜单项：重试 / 加入歌单 / 删除（原五颗文字按钮收敛）。
@@ -185,14 +198,35 @@ export struct DlSelectToggle {
  * 置灰态必须保留可用性表达（bg_divider 底 + text_disabled 图标），
  * 否则用户会反复点一个不响的按钮。
  */
-@Component
+@ComponentV2
 export struct DlQueueActions {
-  @StorageProp(STORE_DL_BAR_QUEUE_ACTIVE) queueActive: boolean = false;
-  @StorageProp(STORE_DL_BAR_QUEUE_PAUSED) queueHasPaused: boolean = false;
-  @StorageProp(STORE_DOWNLOAD_PAUSED) queuePaused: boolean = false;
+  downloads: DownloadsState = DownloadsState.instance();
+  theme: ThemeState = ThemeState.instance();
+
+  @Computed
+  get queueActive(): boolean {
+    return this.downloads.dlBarQueueActive;
+  }
+
+  @Computed
+  get queueHasPaused(): boolean {
+    return this.downloads.dlBarQueuePaused;
+  }
+
+  @Computed
+  get queuePaused(): boolean {
+    return this.downloads.downloadPaused;
+  }
   /** 主题色运行时值：图标 / 浅底跟随切色刷新 */
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   private buttonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
 
   build() {

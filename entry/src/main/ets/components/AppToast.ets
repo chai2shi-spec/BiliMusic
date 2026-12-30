@@ -26,13 +26,9 @@
  */
 
 import { BusinessError } from '@kit.BasicServicesKit';
-import {
-  STORE_TOAST_HOLD_MS,
-  STORE_TOAST_MSG,
-  STORE_TOAST_SEQ
-} from '../common/Constants';
-import { TOAST_HOLD_MS, TOAST_LIFT_VP } from '../common/constants/InteractionConstants';
+import { TOAST_LIFT_VP, TOAST_HOLD_MS } from '../common/constants/InteractionConstants';
 import { postAppToast } from '../common/ToastChannel';
+import { ToastState } from '../common/state/ToastState';
 
 /**
  * 全局轻提示入口（UI 侧统一走这里）：委托 common/ToastChannel.postAppToast
@@ -42,11 +38,9 @@ export function showAppToast(message: string, holdMs: number = TOAST_HOLD_MS): v
   postAppToast(message, holdMs);
 }
 
-@Component
+@ComponentV2
 export struct AppToast {
-  @StorageLink(STORE_TOAST_MSG) toastMsg: string = '';
-  @StorageLink(STORE_TOAST_HOLD_MS) toastHoldMs: number = TOAST_HOLD_MS;
-  @StorageLink(STORE_TOAST_SEQ) @Watch('onToastRequested') toastSeq: number = -1;
+  toast: ToastState = ToastState.instance();
   /** 正在显示的 toast 句柄（-1 = 无）。新请求先关旧的，保证「替换不排队」 */
   private toastId: number = -1;
   /**
@@ -54,6 +48,24 @@ export struct AppToast {
    * 这条**陈旧**结果自行关闭 —— 否则「关不掉的那条」会盖住新提示。
    */
   private reqGen: number = 0;
+
+  /** toast 文案（StoreSync 镜像 AppStorage 后同步分发） */
+  @Computed
+  get toastMsg(): string {
+    return this.toast.toastMsg;
+  }
+
+  /** toast 停留时长（ms） */
+  @Computed
+  get toastHoldMs(): number {
+    return this.toast.toastHoldMs;
+  }
+
+  /** 递增序号：相同文案连续调用也触发回调（替换而非忽略） */
+  @Computed
+  get toastSeq(): number {
+    return this.toast.toastSeq;
+  }
 
   aboutToDisappear(): void {
     this.closeCurrent();
@@ -78,7 +90,8 @@ export struct AppToast {
   }
 
   /** 新请求到达：先关旧、再开新（替换语义），并在异步回柄时处理「已被更新的请求取代」 */
-  private onToastRequested(): void {
+  @SyncMonitor('toastSeq')
+  onToastRequested(m: IMonitor): void {
     const gen: number = ++this.reqGen;
     this.closeCurrent();
     this.getUIContext().getPromptAction().openToast({

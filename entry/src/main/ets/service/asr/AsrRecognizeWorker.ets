@@ -3,17 +3,22 @@
  *
  * 为什么必须用 Worker（2026-11-19 真机 AppFreeze 修复）：
  *   · sherpa 原生推理（模型加载 + 单段解码）是同步 NAPI 调用，原先跑在主线程，
- *     30s 音频段解码阻塞数秒，触发 THREAD_BLOCK_3S 被系统杀进程（AppFreeze）。
+ *     30s 音频段阻塞数秒，触发 THREAD_BLOCK_3S 被系统杀进程（AppFreeze）。
  *   · OfflineRecognizer 是 native 对象，不能跨线程传递，只能在 Worker 线程内
  *     创建、使用、随线程销毁 —— 模型内存随 worker terminate 确定性释放。
  *   · 进度/取消通过 postMessage 双向通信（taskpool 的 @Concurrent 函数无法
  *     增量上报进度，不适合本场景）。
+ *
+ * 另提供 sha256 消息通道：模型下载/续传校验的整文件哈希也在这个 Worker 跑，
+ * 避免 228MB 主线程同步哈希冻结 UI（Pilink LocalAsrWorker 同款）。
  *
  * 本文件在 Worker 线程执行，不要 import 到主线程代码里（消息类型见
  * AsrWorkerProtocol.ts）。
  */
 
 import { worker, ThreadWorkerGlobalScope, MessageEvents } from '@kit.ArkTS';
+import fs from '@ohos.file.fs';
+import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import {
   FeatureConfig, OfflineModelConfig, OfflineRecognizer, OfflineRecognizerConfig,
   OfflineStream
@@ -22,8 +27,7 @@ import { AsrModelSpec, findModel } from './AsrModelCatalog';
 import { AsrWorkerMessage } from './AsrWorkerProtocol';
 import { AsrLine } from './AsrEngine';
 import {
-  pcmBytesToFloat, readPcmFile, splitPcm, tokensToLines, textToLinesEvenly,
-  SEGMENT_SECONDS
+  PcmSegment, PcmSegmentReader, tokensToLines, textToLinesEvenly
 } from './AsrPcmUtil';
 
 const workerPort: ThreadWorkerGlobalScope = worker.workerPort;
@@ -33,6 +37,42 @@ let cancelled: boolean = false;
 
 function post(msg: AsrWorkerMessage): void {
   workerPort.postMessage(msg);
+}
+
+function hexOf(data: Uint8Array): string {
+  let out: string = '';
+  for (let i = 0; i < data.length; i++) {
+    const b: number = data[i];
+    out += (b < 16 ? '0' : '') + b.toString(16);
+  }
+  return out;
+}
+
+/**
+ * 流式 SHA-256（不整文件读入内存）。
+ * 模型下载/续传校验用：每次校验由 AsrModelManager 现拉一个 Worker 实例，
+ * 收完结果即 terminate；与识别实例互不干扰。
+ */
+function sha256FileSync(path: string): string {
+  const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
+  const file: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
+  try {
+    const chunk: ArrayBuffer = new ArrayBuffer(1024 * 1024);
+    let offset: number = 0;
+    while (true) {
+      const n: number = fs.readSync(file.fd, chunk, { offset: offset, length: chunk.byteLength });
+      if (n <= 0) {
+        break;
+      }
+      const slice: Uint8Array = new Uint8Array(chunk, 0, n);
+      md.updateSync({ data: slice } as cryptoFramework.DataBlob);
+      offset += n;
+    }
+    const digest: cryptoFramework.DataBlob = md.digestSync();
+    return hexOf(digest.data);
+  } finally {
+    fs.closeSync(file);
+  }
 }
 
 /**
@@ -111,7 +151,7 @@ function buildConfig(spec: AsrModelSpec, modelDir: string, numThreads: number): 
   return config;
 }
 
-/** 一次完整识别：建 recognizer → 读 PCM → 逐段解码 → 回传结果 */
+/** 一次完整识别：建 recognizer → 分段流式读 PCM → 逐段解码 → 回传结果 */
 function runRecognition(msg: AsrWorkerMessage): void {
   const modelId: string = msg.modelId ?? '';
   const spec: AsrModelSpec | undefined = findModel(modelId);
@@ -128,36 +168,47 @@ function runRecognition(msg: AsrWorkerMessage): void {
   // 模型加载（约 1-3s）+ 解码全在本线程，主线程零阻塞
   const recognizer: OfflineRecognizer =
     new OfflineRecognizer(buildConfig(spec, modelDir, msg.numThreads ?? 2));
-  const raw: Uint8Array = readPcmFile(pcmPath);
-  const samples: Float32Array = pcmBytesToFloat(raw);
-  const segments = splitPcm(samples, SEGMENT_SECONDS);
+  const reader: PcmSegmentReader = new PcmSegmentReader(pcmPath);
+  const totalSec: number = reader.totalSeconds();
   const lines: AsrLine[] = [];
   let hasTimestamps: boolean = false;
-  for (let i = 0; i < segments.length; i++) {
-    if (cancelled) {
-      break;
-    }
-    const seg = segments[i];
-    const stream: OfflineStream = recognizer.createStream();
-    stream.acceptWaveform({ samples: seg.samples, sampleRate: 16000 });
-    recognizer.decode(stream);
-    const result = recognizer.getResult(stream);
-    const tokens: string[] = result.tokens;
-    const timestamps: number[] = result.timestamps;
-    if (tokens.length > 0 && timestamps.length >= tokens.length) {
-      hasTimestamps = true;
-      const part: AsrLine[] = tokensToLines(tokens, timestamps, seg.startSec, 0.7, 18);
-      for (let j = 0; j < part.length; j++) {
-        lines.push(part[j]);
+  let doneSec: number = 0;
+  try {
+    while (reader.hasNext()) {
+      if (cancelled) {
+        break;
       }
-    } else if (result.text.length > 0) {
-      // 无 token 时间戳：段内均匀分布（演唱场景至少保证行时间单调）
-      const part: AsrLine[] = textToLinesEvenly(result.text, seg.startSec, seg.endSec, 18);
-      for (let j = 0; j < part.length; j++) {
-        lines.push(part[j]);
+      const seg: PcmSegment | null = reader.next();
+      if (seg === null) {
+        break;
       }
+      const stream: OfflineStream = recognizer.createStream();
+      stream.acceptWaveform({ samples: seg.samples, sampleRate: 16000 });
+      recognizer.decode(stream);
+      const result = recognizer.getResult(stream);
+      const tokens: string[] = result.tokens;
+      const timestamps: number[] = result.timestamps;
+      if (tokens.length > 0 && timestamps.length >= tokens.length) {
+        hasTimestamps = true;
+        const part: AsrLine[] = tokensToLines(
+          tokens, timestamps, seg.startSec, seg.endSec, 0.7, 18);
+        for (let j = 0; j < part.length; j++) {
+          lines.push(part[j]);
+        }
+      } else if (result.text.length > 0) {
+        // 无 token 时间戳：段内均匀分布（演唱场景至少保证行时间单调）
+        const part: AsrLine[] = textToLinesEvenly(result.text, seg.startSec, seg.endSec, 18);
+        for (let j = 0; j < part.length; j++) {
+          lines.push(part[j]);
+        }
+      }
+      doneSec += seg.endSec - seg.startSec;
+      const pct: number = totalSec > 0
+        ? Math.min(99, Math.floor(Math.min(doneSec, totalSec) * 100 / totalSec)) : 0;
+      post({ type: 'progress', percent: pct });
     }
-    post({ type: 'progress', percent: Math.floor((i + 1) * 100 / segments.length) });
+  } finally {
+    reader.close();
   }
   if (cancelled) {
     post({ type: 'cancelled' });
@@ -172,6 +223,15 @@ workerPort.onmessage = (e: MessageEvents): void => {
   const msg: AsrWorkerMessage = e.data as AsrWorkerMessage;
   if (msg.type === 'cancel') {
     cancelled = true;
+    return;
+  }
+  if (msg.type === 'sha256') {
+    try {
+      post({ type: 'sha256_result', sha256: sha256FileSync(msg.sha256Path ?? '') });
+    } catch (err) {
+      const e2: Error = err instanceof Error ? err : new Error('哈希失败');
+      post({ type: 'sha256_error', message: e2.message });
+    }
     return;
   }
   if (msg.type === 'run') {

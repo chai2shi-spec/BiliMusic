@@ -14,16 +14,15 @@
  *      加载中的提示就是 Image 自带的 brand_surface 底色 —— 零回调、零定时器，
  *      任何路径下都留不下遮罩。
  *
- * 失败标记归 @State、url 变化经 @Watch 复位：本组件用于 ForEach / LazyForEach 的
- * 行内封面，行 builder 里放不了 @State，必须由组件自持；切歌 / 换行复用时
+ * 失败标记归 @Local、url 变化经 @Monitor 复位：本组件用于 ForEach / LazyForEach 的
+ * 行内封面，行 builder 里放不了状态，必须由组件自持；切歌 / 换行复用时
  * 新 url 会重新走一次加载，不会把上一行的失败态带过来。
  *
  * 特殊位点（播放页唱片 / 背景大图）有各自的转场 / 模糊链，不走本组件，
- * 在各自组件里用自身 @State 就地兜底。
+ * 在各自组件里用自身 @Local 就地兜底。
  */
 
-import { STORE_THEME_PRIMARY, STORE_THEME_SURFACE } from '../common/Constants';
-import { reuseParamMissing } from '../utils/ReuseUtil';
+import { ThemeState } from '../common/state/ThemeState';
 
 /**
  * 填充模式（fillParent）的解码上限（px，约 240vp@3x）：实际显示尺寸由父容器
@@ -33,82 +32,56 @@ import { reuseParamMissing } from '../utils/ReuseUtil';
 const DECODE_CAP_PX: number = 720;
 
 /**
- * @Reusable：行内封面随宿主列表（LazyForEach）复用 ——
- * 复用时 url 经 @Prop 重赋值，@Watch onUrlChanged 复位失败标记，
- * 数据链自洽，无需 aboutToReuse 额外处理。
+ * @ReusableV2：行内封面随宿主列表（LazyForEach）复用 ——
+ * 复用时 url 经 @Param 重赋值，@Monitor onUrlChanged 复位失败标记，
+ * 数据链自洽；未传参回落本地默认值（V2 语义，无 V1 undefined 覆盖问题）。
  */
-@Reusable
-@Component
+@ReusableV2
+@ComponentV2
 export struct CoverImage {
   /** 图片地址；空串直接渲染占位块 */
-  @Prop @Watch('onUrlChanged') url: string = '';
+  @Param url: string = '';
   /** 显示宽（vp） */
-  @Prop imgWidth: number = 48;
+  @Param imgWidth: number = 48;
   /** 显示高（vp） */
-  @Prop imgHeight: number = 48;
+  @Param imgHeight: number = 48;
   /** 圆角（vp）；圆形传宽高的一半 */
-  @Prop imgRadius: number = 8;
+  @Param imgRadius: number = 8;
   /**
    * 无障碍描述（歌名 / 歌单名），由调用方传入。
    * 空串 = 纯装饰图（行内文字已表意），读屏跳过；非空 = 可聚焦并朗读该名称。
    */
-  @Prop altText: string = '';
+  @Param altText: string = '';
   /**
    * 填充模式（「条目展示 = 大封面」网格卡）：true 时忽略
    * imgWidth / imgHeight，宽高各 100% 填满父容器（父容器负责控制形状，
    * 如 Stack 的 aspectRatio(1)）。默认 false —— 既有调用方行为零变化。
    */
-  @Prop fillParent: boolean = false;
+  @Param fillParent: boolean = false;
   /** 加载失败标记：url 变化时复位，同曲不反复重试 */
-  @State loadFailed: boolean = false;
-  /** 主题色运行时值：占位块底色与音符图标跟随切色刷新 */
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Local loadFailed: boolean = false;
+  /** 主题色运行时值（V2 域类订阅，StoreSync 镜像 AppStorage）：占位块底色与音符图标跟随切色刷新 */
+  theme: ThemeState = ThemeState.instance();
 
-  onUrlChanged(): void {
+  /** url 重赋值（复用换曲目 / 父刷新）时复位失败标记，允许新地址重新尝试加载 */
+  @Monitor('url')
+  onUrlChanged(mon: IMonitor): void {
     this.loadFailed = false;
-  }
-
-  /**
-   * @Reuse 复用陷阱兜底：各调用点传参子集不同（空态占位 / 新面孔头像
-   * 不传 altText、宽高），复用时未传的 @Prop 被置 undefined 会让
-   * update func 读 `.length` 直接闪退（听歌日记切周期：Swiper 封面
-   * 回收 → 空态占位复用即触发）。复用进来先把缺省项回落默认值。
-   */
-  aboutToReuse(params: Record<string, Object>): void {
-    if (reuseParamMissing(params, 'url')) {
-      this.url = '';
-    }
-    if (reuseParamMissing(params, 'imgWidth')) {
-      this.imgWidth = 48;
-    }
-    if (reuseParamMissing(params, 'imgHeight')) {
-      this.imgHeight = 48;
-    }
-    if (reuseParamMissing(params, 'imgRadius')) {
-      this.imgRadius = 8;
-    }
-    if (reuseParamMissing(params, 'altText')) {
-      this.altText = '';
-    }
-    if (reuseParamMissing(params, 'fillParent')) {
-      this.fillParent = false;
-    }
   }
 
   /** 显示宽：填充模式交给父容器（100%），否则按传入宽（vp） */
   private sizeW(): Length {
-    return this.fillParent ? '100%' : (this.imgWidth ?? 48);
+    return this.fillParent ? '100%' : this.imgWidth;
   }
 
   /** 显示高：填充模式交给父容器（100%），否则按传入高（vp） */
   private sizeH(): Length {
-    return this.fillParent ? '100%' : (this.imgHeight ?? 48);
+    return this.fillParent ? '100%' : this.imgHeight;
   }
 
   /** 占位音符字号（vp）：大卡固定 40（填充模式下 imgWidth/imgHeight 不代表实际尺寸），行内按短边 0.4 */
   private glyphSize(): number {
-    return this.fillParent ? 40 : Math.min(this.imgWidth ?? 48, this.imgHeight ?? 48) * 0.4;
+    return this.fillParent ? 40 : Math.min(this.imgWidth, this.imgHeight) * 0.4;
   }
 
   /**
@@ -122,8 +95,8 @@ export struct CoverImage {
     if (this.fillParent) {
       return { width: DECODE_CAP_PX, height: DECODE_CAP_PX };
     }
-    const w: number = this.imgWidth ?? 48;
-    const h: number = this.imgHeight ?? 48;
+    const w: number = this.imgWidth;
+    const h: number = this.imgHeight;
     if (w <= 0 || h <= 0) {
       return { width: DECODE_CAP_PX, height: DECODE_CAP_PX };
     }
@@ -131,33 +104,33 @@ export struct CoverImage {
   }
 
   build() {
-    if ((this.url ?? '').length === 0 || this.loadFailed) {
+    if (this.url.length === 0 || this.loadFailed) {
       Stack() {
         SymbolGlyph($r('sys.symbol.waveform'))
           .fontSize(this.glyphSize())
-          .fontColor([this.themePrimary])
+          .fontColor([this.theme.themePrimary])
           .opacity(0.45)
           // 占位音符是纯装饰图形：读屏聚焦它只会念「波形」，无信息量
           .accessibilityLevel('no')
       }
       .width(this.sizeW())
       .height(this.sizeH())
-      .borderRadius(this.imgRadius ?? 8)
-      .backgroundColor(this.themeSurface)
+      .borderRadius(this.imgRadius)
+      .backgroundColor(this.theme.themeSurface)
       // 占位态仍念歌名：失败/无图不代表这行内容变没了
-        .accessibilityText(this.altText ?? '')
-      .accessibilityLevel((this.altText ?? '').length > 0 ? 'yes' : 'no')
+        .accessibilityText(this.altText)
+      .accessibilityLevel(this.altText.length > 0 ? 'yes' : 'no')
     } else {
       // 网络图：**永远渲染**（可见性不依赖任何回调）。加载中的提示就是它
       // 自带的 brand_surface 底色 —— 像素到达前透出浅粉，不留白也不叠覆盖层。
       Image(this.url)
         .width(this.sizeW())
         .height(this.sizeH())
-        .borderRadius(this.imgRadius ?? 8)
+        .borderRadius(this.imgRadius)
         .objectFit(ImageFit.Cover)
         // 解码尺寸上限（见 decodeSizePx）：限制外链原图全尺寸解码的内存占用
         .sourceSize(this.decodeSizePx())
-        .backgroundColor(this.themeSurface)
+        .backgroundColor(this.theme.themeSurface)
         // Image 默认启用长按拖拽，会抢占宿主 bindContextMenu 的长按菜单手势
         //（首页歌单卡长按「移出首页 / 更换歌单」弹不出来即此因，官方 FAQ
         // faqs-arkui-61）。全工程无图片拖拽需求，统一禁用（CoverDiscComponent 先例）。
@@ -165,8 +138,8 @@ export struct CoverImage {
         .onError((): void => {
           this.loadFailed = true;
         })
-      .accessibilityText(this.altText ?? '')
-        .accessibilityLevel((this.altText ?? '').length > 0 ? 'yes' : 'no')
+      .accessibilityText(this.altText)
+        .accessibilityLevel(this.altText.length > 0 ? 'yes' : 'no')
     }
   }
 }

@@ -21,17 +21,38 @@
       "excludes": [
         "**/x86_64/**.so"
       ]
+    },
+    // 体积/卫生：ets 目录下的非 .ets/.ts 静态文件会被原样复制进 HAP
+    // （copyCodeResource 默认 enable=true），如 KEY_MAP.md、日后误留的备份文件。
+    "resOptions": {
+      "copyCodeResource": {
+        "excludes": [
+          "**/*.md",
+          "**/*.bak",
+          "**/*.bak2",
+          "**/*.bak3",
+          "**/*.bak-*"
+        ]
+      }
     }
   },
   "buildOptionSet": [
     {
       "name": "release",
+      // 体积：release 开 ArkGuard 顶层标识符混淆压小 ets/modules.abc
+      //（规则与理由见 obfuscation-rules.txt）。
       "arkOptions": {
         "obfuscation": {
           "ruleOptions": {
-            "enable": false
-          },
-          "consumerFiles": []
+            "enable": true,
+            "files": ["./obfuscation-rules.txt"]
+          }
+        }
+      },
+      "nativeLib": {
+        "debugSymbol": {
+          "strip": true,
+          "exclude": []
         }
       }
     }

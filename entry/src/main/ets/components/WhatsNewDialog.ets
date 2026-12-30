@@ -62,7 +62,7 @@ let whatsNewHost: WhatsNewDialogHost | null = null;
  * 弹窗宿主组件：**唯一持有 CustomDialogController 的地方**（模块级 controller
  * 静默失效，见文件头注释）。宿主不渲染任何东西，挂在 `Index.ets` 根部。
  */
-@Component
+@ComponentV2
 export struct WhatsNewDialogHost {
   /** controller：每次 openWhatsNew 按当次槽值重建（faqs-arkui-555），未弹过窗时不占资源 */
   private whatsNewController: CustomDialogController | null = null;

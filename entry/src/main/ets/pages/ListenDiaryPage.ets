@@ -30,16 +30,8 @@
 
 import {
   CONTENT_END_OFFSET,
-  STORE_ACTIVE_TAB,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_SESSION_REV,
   STORE_TAB_SWITCH_REQUEST,
-  STORE_TAB_SWITCH_TARGET,
-  STORE_THEME_DEEP,
-  STORE_THEME_ON,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE
+  STORE_TAB_SWITCH_TARGET
 } from '../common/Constants';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
@@ -71,6 +63,10 @@ import { LibraryStore } from '../service/LibraryStore';
 import { showAppToast } from '../components/AppToast';
 import { copyText } from '../utils/ClipboardUtil';
 import { curves } from '@kit.ArkUI';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { MainUiState } from '../common/state/MainUiState';
+import { SignalsState } from '../common/state/SignalsState';
 
 /** 分段四周期（固定顺序 日/周/月/年） */
 const DIARY_PERIODS: DiaryPeriod[] = [
@@ -138,37 +134,56 @@ function loopTrackCid(trackId: string): string {
   return hashAt >= 0 ? trackId.slice(hashAt + 1) : '';
 }
 
-@Component
+@ComponentV2
 export struct ListenDiaryPage {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  mainUi: MainUiState = MainUiState.instance();
+  signals: SignalsState = SignalsState.instance();
+
   /** 状态栏高度（vp）：HDS 标题栏 avoidLayoutSafeArea 后的占位让位量 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：内容末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 主题色运行时值（hex 字符串，切主题即刷新；本页品牌色只落 4 处） */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
+  @Computed get themeOn(): string {
+    return this.theme.themeOn;
+  }
+  @Computed get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
   /** 当前统计周期（默认周视图） */
-  @State period: DiaryPeriod = DiaryPeriod.Week;
+  @Local period: DiaryPeriod = DiaryPeriod.Week;
   /** 周期锚点（任一属于目标周期的 ms 时间戳，平移翻页用） */
-  @State anchorMs: number = Date.now();
+  @Local anchorMs: number = Date.now();
   /** 全量会话读回标记（false = 首帧只渲染标题栏骨架，不先闪一版空态） */
-  @State reportReady: boolean = false;
+  @Local reportReady: boolean = false;
   /**
    * 当前派生报告（始终有初值，内容渲染由 reportReady 门控）。
    * 注意：@Builder 按值传参不随状态刷新（ArkUI 规则），各区块 Builder
    * 一律无参化、经 this.report 读取，保证切周期 / 翻页即时更新。
    */
-  @State report: DiaryReport = computeDiaryReport(DiaryPeriod.Week, Date.now(), []);
+  @Local report: DiaryReport = computeDiaryReport(DiaryPeriod.Week, Date.now(), []);
   /** Hero 轮播当前页（切周期 / 翻页时复位 0） */
-  @State heroIndex: number = 0;
+  @Local heroIndex: number = 0;
   /** 当前周期标签云（权重降序；空数组 = 无标签 / 拉取未完成，卡片整块隐藏） */
-  @State tagCloud: DiaryTagEntry[] = [];
+  @Local tagCloud: DiaryTagEntry[] = [];
   /** 循环榜长按菜单当前行曲目 id（受控 bindMenu 的 isShow；空串 = 无菜单） */
-  @State loopMenuTrackId: string = '';
+  @Local loopMenuTrackId: string = '';
   /** 长按松手误触守卫：LongPressGesture 触发后松手内置 click 仍会 fire，首击吞掉 */
   private suppressNextClick: boolean = false;
   /** 内容滚动控制器：滚动模糊与 HDS bindToScrollable 共用（直挂 TabScrollerHolder.diary 唯一真源，身份恒定） */
@@ -184,18 +199,22 @@ export struct ListenDiaryPage {
   /** 全量会话查询已执行标记（冷启动门控，只跑一次） */
   private statsLoaded: boolean = false;
   /**
-   * 当前活动页签（Index 受控写穿 AppStorage）：冷启动门控的触发信号 ——
-   * 拾音页签首次激活（activeTab 首次变为 2）才执行全量会话查询，
-   * 避免查询裸跑在启动路径上拖冷启动。
+   * 当前活动页签（Index 受控写穿 AppStorage，StoreSync 镜像到 MainUiState）：
+   * 冷启动门控的触发信号 —— 拾音页签首次激活（activeTab 首次变为 2）才执行
+   * 全量会话查询，避免查询裸跑在启动路径上拖冷启动。
    */
-  @StorageLink(STORE_ACTIVE_TAB) @Watch('onTabActivated') activeTab: number = 0;
+  @Computed get activeTab(): number {
+    return this.mainUi.activeTab;
+  }
   /**
    * 播放会话 rev（PlaySessionStore.appendSession 落库递增）：
    * 快照过期信号 —— 与 loadedSessionRev 不等 = historySessions 已落后于
-   * 最新会话，该重查刷新。@Watch 在「切回页签」与「停留页签期间继续播歌」
-   * 两种场景都覆盖（TabContent 常驻，任何页签下都会触发）。
+   * 最新会话，该重查刷新。@SyncMonitor 在「切回页签」与「停留页签期间
+   * 继续播歌」两种场景都覆盖（TabContent 常驻，任何页签下都会触发）。
    */
-  @StorageProp(STORE_SESSION_REV) @Watch('onSessionRevChanged') sessionRev: number = 0;
+  @Computed get sessionRev(): number {
+    return this.signals.sessionRev;
+  }
   /** 已加载快照对应的 rev（-1 = 尚未加载；≠ sessionRev = 快照过期） */
   private loadedSessionRev: number = -1;
   /** 实时刷新去抖定时器 id（-1 = 无待执行刷新） */
@@ -224,9 +243,10 @@ export struct ListenDiaryPage {
    * 冷启动门控：**第一次**全量会话查询只在拾音页签**首次激活**时执行一次。
    * TabContent 常驻（Index 静态 import），aboutToAppear 落在启动路径上——
    * 裸跑 querySessions 会读盘 + 全量解析，拖冷启动。
-   * 两条入口全覆盖：aboutToAppear 直调覆盖「挂载时已是拾音页签」
-   *（@StorageLink 初值同步不触发 @Watch，如恢复上次页签的冷启动）；
-   * onTabActivated 覆盖「先挂载、后切页签」（正常点击切换路径）。
+   * 两条入口全覆盖：aboutToAppear 直调覆盖「挂载时 StoreSync 镜像已就位」；
+   * onTabActivated（@SyncMonitor）覆盖「先挂载、镜像后到达 / 后切页签」
+   *（@SyncMonitor 不响应初始化，但镜像 0→2 的变更会触发，
+   * 如恢复上次页签的冷启动；正常点击切换路径同理）。
    * 后续激活不再重查全量（statsLoaded 已置位），只经 reloadIfStale 补拉
    * 上次加载后落库的新会话（monthCache 全内存命中，毫秒级）。
    */
@@ -253,12 +273,13 @@ export struct ListenDiaryPage {
   }
 
   /**
-   * 会话 rev 变化回调（@Watch）：新会话落库信号。
+   * 会话 rev 变化回调（@SyncMonitor 入口，V2）：新会话落库信号。
    * 非拾音页签激活态直接跳过（别的页签听歌不空转聚合，切回时由
    * onTabActivated → reloadIfStale 补刷）；激活态尾沿去抖一次重查，
    * 去抖窗口内切走页签则放弃本次（同样留给激活回调）。
    */
-  private onSessionRevChanged(): void {
+  @SyncMonitor('sessionRev')
+  onSessionRevChanged(m: IMonitor): void {
     if (this.activeTab !== DIARY_TAB_INDEX || this.reloadDebounceId >= 0) {
       return;
     }
@@ -270,8 +291,9 @@ export struct ListenDiaryPage {
     }, SESSION_RELOAD_DEBOUNCE_MS);
   }
 
-  /** 页签激活回调：拾音页签冷启动门控的「后切换」入口 + 过期快照补刷（见 loadStatsOnce） */
-  private onTabActivated(): void {
+  /** 页签激活回调（@SyncMonitor 入口，V2）：拾音页签冷启动门控的「后切换」入口 + 过期快照补刷（见 loadStatsOnce） */
+  @SyncMonitor('activeTab')
+  onTabActivated(m: IMonitor): void {
     this.loadStatsOnce();
   }
 

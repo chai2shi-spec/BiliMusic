@@ -37,6 +37,12 @@ export interface HttpRequestOptions {
   /** 跳过自动附加的 Referer 头（passport 轮询同样不需要）。 */
   skipReferer?: boolean;
   /**
+   * 覆盖引擎默认的 15000ms 超时（connectTimeout / readTimeout 同时生效）。
+   * 低优先级后台探测类请求用它收短（如检查更新的镜像轮询 8s），
+   * 单路超时不宜长；不传 = 引擎默认 15000ms。
+   */
+  timeoutMs?: number;
+  /**
    * 覆盖引擎默认的最大重定向次数。`0` = **禁用重定向**（用于读 3xx 的 Location，
    * 解析分享短链必需，见 probeRedirectLocation）；不传 = 引擎默认（自动跟随）。
    */
@@ -192,8 +198,8 @@ export class HttpUtil {
         queryParams: options?.params,
         extraData: options?.body ?? undefined,
         body: options?.body ?? undefined,
-        connectTimeout: 15000,
-        readTimeout: 15000
+        connectTimeout: options?.timeoutMs ?? 15000,
+        readTimeout: options?.timeoutMs ?? 15000
       });
       // 风控探测先于 >=400 抛错：412/403/429 的上报点在这里（body 仅作扫描用）
       if (gated) {

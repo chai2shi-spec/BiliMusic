@@ -29,7 +29,6 @@ import {
   speedLabelOf,
   VideoDetail,
   VideoPageInfo,
-  VideoChapter,
   PLAYER_FUNC_REPEAT,
   PLAYER_FUNC_DOWNLOAD,
   PLAYER_FUNC_ADD_PLAYLIST,
@@ -38,12 +37,12 @@ import {
   PLAYER_FUNC_SKIP,
   PLAYER_FUNC_SLEEP,
   PLAYER_FUNC_BILI,
+  PLAYER_FUNC_PILINK,
   PLAYER_FUNC_UP_SPACE,
   PLAYER_FUNC_VOLUME,
   PLAYER_FUNC_CHAPTERS,
   PLAYER_FUNC_DESC,
-  PLAYER_FUNC_FLOAT_LYRIC,
-  DEFAULT_FUNC_ITEM_ORDER
+  PLAYER_FUNC_FLOAT_LYRIC
 } from '../../model/MusicModels';
 import { AppPreferences } from '../../preferences/AppPreferences';
 import { DesktopLyricController } from '../../service/DesktopLyricController';
@@ -56,7 +55,6 @@ import { DescSheet } from './DescSheet';
 import { StyleConstants } from '../../common/constants/StyleConstants';
 import { showAppToast } from '../AppToast';
 import { showConfirm } from '../AppAlertDialog';
-import { BreakpointConstants } from '../../common/constants/BreakpointConstants';
 import { BreakpointType } from '../../common/utils/BreakpointSystem';
 import { PlayButtonComponent } from './PlayButtonComponent';
 import { BounceIconButton } from './BounceIconButton';
@@ -75,32 +73,11 @@ import {
   DownloadStartResult,
   WIFI_ONLY_BLOCKED
 } from '../../service/DownloadManager';
-import {
-  STORE_CURRENT_TRACK,
-  STORE_DURATION,
-  STORE_REPEAT_MODE,
-  RESUME_TAIL_SEC,
-  STORE_PLAYBACK_SPEED_ENABLED,
-  STORE_PLAYBACK_SPEED,
-  STORE_OPEN_IN_BILI_ENABLED,
-  STORE_SLEEP_TIMER_ENTRY_ENABLED,
-  STORE_SKIP_INTRO_ENTRY_ENABLED,
-  STORE_UP_SPACE_ENTRY_ENABLED,
-  STORE_TRACK_VOLUME_ENTRY_ENABLED,
-  STORE_CHAPTERS_ENTRY_ENABLED,
-  STORE_DESC_ENTRY_ENABLED,
-  STORE_FLOAT_LYRIC_ENABLED,
-  STORE_FLOAT_LYRIC_ENTRY_ENABLED,
-  STORE_FLOAT_LYRIC_LOCKED,
-  STORE_VIDEO_CHAPTERS,
-  STORE_FUNC_ITEM_ORDER,
-  STORE_PLAYER_OPEN,
-  STORE_PLAYER_CONTENT_EXIT,
-  STORE_PICK_PLAYLIST_ADD,
-  STORE_PLAYER_CLOSE_REQUEST,
-  STORE_TAB_SWITCH_REQUEST,
-  STORE_TAB_SWITCH_TARGET
-} from '../../common/Constants';
+import { RESUME_TAIL_SEC, STORE_PLAYER_CLOSE_REQUEST, STORE_PICK_PLAYLIST_ADD, STORE_TAB_SWITCH_REQUEST, STORE_TAB_SWITCH_TARGET } from '../../common/Constants';
+import { LayoutState } from '../../common/state/LayoutState';
+import { PlayerState } from '../../common/state/PlayerState';
+import { PlayerOverlayState } from '../../common/state/PlayerOverlayState';
+import { UiSettingsState } from '../../common/state/UiSettingsState';
 import {
   ENTRANCE_DURATION_MS,
   ENTRANCE_OFFSET_VP,
@@ -152,84 +129,126 @@ function parseRangeSec(text: string): number {
   return (!Number.isFinite(v) || v < 0) ? -1 : v;
 }
 
-@Component
+@ComponentV2
 export struct ControlAreaComponent {
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  /** 断点镜像（V2 域类订阅，StoreSync 镜像 AppStorage） */
+  layout: LayoutState = LayoutState.instance();
+  /** 播放状态域类（V2 订阅）：当前曲 / 模式 / 倍速 / 时长 */
+  playerState: PlayerState = PlayerState.instance();
+  /** 播放页 overlay 域类（V2 订阅）：展开态 / 收起柔退信号（命名避开基类 overlay 属性） */
+  overlayState: PlayerOverlayState = PlayerOverlayState.instance();
+  /** 播放设置镜像域类（V2 订阅）：功能行各入口开关 / 功能项排序 */
+  settings: UiSettingsState = UiSettingsState.instance();
+
+  /** 当前断点（域类 @Trace 直读）：尺寸断点取值 */
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /**
    * 紧凑模式（阔折叠外屏 / 紧凑横屏左列）：
    * 功能行 / 进度区 / 时间行整体不挂载，仅渲染三键行（聚拢左对齐）。
    * 默认 false：SM / MD / LG / 折叠展开四分支行为零变化。
    */
-  @Prop compactMode: boolean = false;
+  @Param compactMode: boolean = false;
   /**
    * 三键行居中（紧凑横屏左列版式）：compactMode 且 centerMode 时
    * 三键行由左对齐改居中（左列歌名/歌手/封面均居中，控制区同轴）。
    * 默认 false：Pura X 外屏等既有 compactMode 调用点保持左对齐零变化。
    */
-  @Prop centerMode: boolean = false;
-  @StorageLink(STORE_REPEAT_MODE) repeatMode: RepeatMode = RepeatMode.NONE;
-  // 切歌 → 章节分段按曲重载（ChapterStore 内部去重 + 令牌竞态处理）
-  @StorageLink(STORE_CURRENT_TRACK) @Watch('onTrackChanged') currentTrack: Track | null = null;
+  @Param centerMode: boolean = false;
+  /** 播放模式（域类 @Trace 直读） */
+  @Computed get repeatMode(): RepeatMode {
+    return this.playerState.repeatMode;
+  }
+  /** 当前曲（域类 @Trace 直读）：切歌 → @Monitor 重载章节分段 */
+  @Computed get currentTrack(): Track | null {
+    return this.playerState.currentTrack;
+  }
   /** 队列弹层开关（本组件自持，bindSheet 挂在播放列表按钮上） */
-  @State showQueueSheet: boolean = false;
+  @Local showQueueSheet: boolean = false;
   /** 分段列表弹层开关（本组件自持，bindSheet 挂在功能行分段按钮上） */
-  @State showChapterSheet: boolean = false;
+  @Local showChapterSheet: boolean = false;
   /** 「视频简介」弹层开关（本组件自持，bindSheet 挂在功能行视频简介按钮上） */
-  @State showDescSheet: boolean = false;
+  @Local showDescSheet: boolean = false;
   /** 「下载」请求在途：连点会重复提交同一首（提交后立刻变「已在队列」，体验是「点了没反应」） */
-  @State downloading: boolean = false;
+  @Local downloading: boolean = false;
   /**
    * 歌单菜单新鲜度版本号：bindMenu 的 MenuElement 数组在渲染时求值，
    * 新建歌单后自增它触发重渲染，下次打开菜单就能看到新歌单。
    */
-  @State playlistMenuVersion: number = 0;
+  @Local playlistMenuVersion: number = 0;
   /** 「加入歌单」按钮按压反馈缩放（onTouch 驱动，不消费事件，与 bindMenu 共存） */
-  @State menuButtonScale: number = 1;
+  @Local menuButtonScale: number = 1;
   /** 倍速总开关（设置页镜像）：关 = 功能行不渲染倍速片；变化 = 功能行组合变（回第 0 页） */
-  @StorageProp(STORE_PLAYBACK_SPEED_ENABLED) @Watch('onFuncCompositionChanged') speedEnabled: boolean = false;
+  @Computed get speedEnabled(): boolean {
+    return this.playerState.playbackSpeedEnabled;
+  }
   /** 「在 B 站打开原视频」开关（设置页镜像）：关 = 功能行不渲染跳转入口；变化 = 组合变（回第 0 页） */
-  @StorageProp(STORE_OPEN_IN_BILI_ENABLED) @Watch('onFuncCompositionChanged') openInBiliEnabled: boolean = true;
+  @Computed get openInBiliEnabled(): boolean {
+    return this.settings.openInBilibiliEnabled;
+  }
+  /** 「在 PiLink 打开原视频」开关（设置页镜像）：关 = 功能行不渲染跳转 PiLink 入口 */
+  @Computed get openInPilinkEnabled(): boolean {
+    return this.settings.openInPilinkEnabled;
+  }
   /** 「限定播放进度」入口开关（设置页镜像，默认关）：关 = 功能行不渲染文本片；变化 = 组合变（回第 0 页） */
-  @StorageProp(STORE_SKIP_INTRO_ENTRY_ENABLED) @Watch('onFuncCompositionChanged') skipEntryEnabled: boolean = false;
+  @Computed get skipEntryEnabled(): boolean {
+    return this.settings.skipIntroEntryEnabled;
+  }
   /** 「定时停止入口」开关（设置页镜像）：开 = 功能行左组渲染 SleepTimerChip；变化 = 组合变（回第 0 页） */
-  @StorageProp(STORE_SLEEP_TIMER_ENTRY_ENABLED) @Watch('onFuncCompositionChanged') sleepEntryEnabled: boolean = false;
+  @Computed get sleepEntryEnabled(): boolean {
+    return this.settings.sleepTimerEntryEnabled;
+  }
   /** 「进入 UP 主页」入口开关（设置页镜像）：开 = 功能行渲染「进入 UP 主页」跳转入口；变化 = 组合变（回第 0 页） */
-  @StorageProp(STORE_UP_SPACE_ENTRY_ENABLED) @Watch('onFuncCompositionChanged') upSpaceEntryEnabled: boolean = false;
+  @Computed get upSpaceEntryEnabled(): boolean {
+    return this.settings.upSpaceEntryEnabled;
+  }
   /** 「单曲音量」入口开关（设置页镜像，默认关）：开 = 功能行渲染 VolumeChip（需有当前曲）；变化 = 组合变（回第 0 页） */
-  @StorageProp(STORE_TRACK_VOLUME_ENTRY_ENABLED) @Watch('onFuncCompositionChanged') volumeEntryEnabled: boolean = false;
+  @Computed get volumeEntryEnabled(): boolean {
+    return this.settings.trackVolumeEntryEnabled;
+  }
   /** 「分段列表」入口开关（设置页镜像，默认关）：开 = 功能行渲染「分段列表」按钮（无分段视频由弹层展示空态）；变化 = 组合变（回第 0 页） */
-  @StorageProp(STORE_CHAPTERS_ENTRY_ENABLED) @Watch('onFuncCompositionChanged') chaptersEntryEnabled: boolean = false;
+  @Computed get chaptersEntryEnabled(): boolean {
+    return this.settings.chaptersEntryEnabled;
+  }
   /** 「视频简介」入口开关（设置页镜像，默认关）：开 = 功能行渲染「视频简介」按钮（弹层展示简介 + 置顶评论）；变化 = 组合变（回第 0 页） */
-  @StorageProp(STORE_DESC_ENTRY_ENABLED) @Watch('onFuncCompositionChanged') descEntryEnabled: boolean = false;
+  @Computed get descEntryEnabled(): boolean {
+    return this.settings.descEntryEnabled;
+  }
   /** 桌面歌词总开关镜像（设置页 / 功能行双入口写）：功能行按钮点击翻转（关 = 销毁悬浮窗） */
-  @StorageProp(STORE_FLOAT_LYRIC_ENABLED) floatLyricEnabled: boolean = false;
+  @Computed get floatLyricEnabled(): boolean {
+    return this.settings.floatLyricEnabled;
+  }
   /** 「桌面歌词入口」显隐开关（设置页镜像，默认开）：开 = 功能行渲染桌面歌词一键开 / 关按钮；变化 = 组合变（回第 0 页） */
-  @StorageProp(STORE_FLOAT_LYRIC_ENTRY_ENABLED) @Watch('onFuncCompositionChanged') floatLyricEntryEnabled: boolean = true;
+  @Computed get floatLyricEntryEnabled(): boolean {
+    return this.settings.floatLyricEntryEnabled;
+  }
   /** 桌面歌词锁定镜像（设置页开关 / 功能行长按菜单 / 系统回调三处写）：驱动锁角标与菜单文案 */
-  @StorageProp(STORE_FLOAT_LYRIC_LOCKED) floatLyricLocked: boolean = false;
+  @Computed get floatLyricLocked(): boolean {
+    return this.settings.floatLyricLocked;
+  }
   /** 桌面歌词按钮长按菜单受控开关（显式 LongPressGesture 置位，onDisappear 复位） */
-  @State floatLyricMenuShown: boolean = false;
+  @Local floatLyricMenuShown: boolean = false;
   /** 长按松手误触守卫：LongPressGesture 弹菜单后松手，BounceIconButton 内置 click 仍会 fire，首击吞掉 */
-  @State suppressFloatLyricTap: boolean = false;
-  /**
-   * 当前曲章节分段（ChapterStore 发布镜像）：分段列表弹层数据源
-   * （入口显隐已改由 chaptersEntryEnabled 开关控制，本镜像只供弹层内容）。
-   */
-  @StorageProp(STORE_VIDEO_CHAPTERS) chapters: VideoChapter[] = [];
+  @Local suppressFloatLyricTap: boolean = false;
   /** 当前倍速（MusicPlayer.setStore 写回 → 倍速片标签与菜单 ✓ 实时刷新） */
-  @StorageProp(STORE_PLAYBACK_SPEED) playbackSpeed: number = 1.0;
+  @Computed get playbackSpeed(): number {
+    return this.playerState.playbackSpeed;
+  }
   /** 倍速片按压反馈缩放（onTouch 驱动，不消费事件，与 bindMenu 共存） */
-  @State speedButtonScale: number = 1;
+  @Local speedButtonScale: number = 1;
   /** 「限定播放进度」弹窗片头跳过秒数预览值（0.1 网格；拖动 / 键入只改预览，保存才落盘） */
-  @State rangeHeadSec: number = 0;
+  @Local rangeHeadSec: number = 0;
   /** 「限定播放进度」弹窗片尾跳过秒数预览值（从结尾倒数，0.1 网格；语义同上） */
-  @State rangeTailSec: number = 0;
+  @Local rangeTailSec: number = 0;
   /** 「限定播放进度」弹窗片头秒数输入框受控文本（滑条拖动实时刷新；键入合法值反向驱动滑条） */
-  @State headInputText: string = '0';
+  @Local headInputText: string = '0';
   /** 「限定播放进度」弹窗片尾秒数输入框受控文本（同上） */
-  @State tailInputText: string = '0';
+  @Local tailInputText: string = '0';
   /** 当前播放时长镜像（弹窗滑条上界的兜底数据源：Track 自带时长缺失时用正在播的真实时长） */
-  @StorageProp(STORE_DURATION) durationMirror: number = 0;
+  @Computed get durationMirror(): number {
+    return this.playerState.duration;
+  }
   /** 「限定播放进度」区间条弹窗 controller（aboutToAppear 建一次，官方 CustomContentDialog） */
   private rangeDialogController: CustomDialogController | null = null;
 
@@ -237,15 +256,17 @@ export struct ControlAreaComponent {
    * 功能行功能项顺序（排序页拖动后 EntryAbility 镜像发布；前 4 位 = Swiper 第 1 页默认显示）。
    * 变化 = 组合变 → 回第 0 页。
    */
-  @StorageProp(STORE_FUNC_ITEM_ORDER) @Watch('onFuncCompositionChanged') funcItemOrder: string[] = DEFAULT_FUNC_ITEM_ORDER;
-  /** 功能行 Swiper 当前页下标（双侧箭头显隐依据；组合变化时由 @Watch 归零） */
-  @State funcPageIndex: number = 0;
+  @Computed get funcItemOrder(): string[] {
+    return this.settings.playerFuncItemOrder;
+  }
+  /** 功能行 Swiper 当前页下标（双侧箭头显隐依据；组合变化时由 @Monitor 归零） */
+  @Local funcPageIndex: number = 0;
 
   private player: MusicPlayer = MusicPlayer.getInstance();
 
   aboutToAppear(): void {
     this.exitRequested = false;
-    // 首挂载兜底：切歌 @Watch 之外的首次加载（播放页打开时 track 已在）
+    // 首挂载兜底：切歌 @Monitor 之外的首次加载（播放页打开时 track 已在）
     loadChaptersForTrack(this.currentTrack);
     // 「限定播放进度」弹窗（官方 CustomContentDialog，HomePage「加入歌单」同款）：
     // 两条独立调整条（片头 / 片尾，0.1s 步进）+ 各自右侧秒数输入框（双向实时同步）；
@@ -293,11 +314,11 @@ export struct ControlAreaComponent {
 
   /**
    * 分层入场的起始态。
-   * 必须是 `@State`：普通成员只在创建时初始化一次，父组件重渲染不会重新赋值
+   * 必须是 `@Local`：普通成员只在创建时初始化一次，父组件重渲染不会重新赋值
    * （踩过：SeekBar.interactive 用普通成员导致「完全拖不动」）。
    */
-  @State enterOpacity: number = 0;
-  @State enterOffsetY: number = ENTRANCE_OFFSET_VP;
+  @Local enterOpacity: number = 0;
+  @Local enterOffsetY: number = ENTRANCE_OFFSET_VP;
 
   /**
    * 进度区（进度条 + 双侧时间）单独快退透明度：收起时 0 延迟 + LAYER_EXIT_PROGRESS_MS(80ms)
@@ -306,26 +327,31 @@ export struct ControlAreaComponent {
    * playerOpen 翻 false 发生在收起点，重置会让进度条闪回；重开时 overlay 卸载后全新挂载，
    * 本值自然回 1，无需复位。
    */
-  @State progressFade: number = 1;
+  @Local progressFade: number = 1;
 
   /**
    * 播放页展开态：收起（→ false，落在 Index.closePlayer 的主动画闭包内）时
    * 把控制区入场状态复位为隐藏 —— 与 onContentExit 复位幂等兜底（那时已是隐藏值，
    * 同值复位不产生属性变化，不会触发动画）。
    */
-  @StorageProp(STORE_PLAYER_OPEN) @Watch('onPlayerOpenChanged') playerOpen: boolean = false;
+  @Computed get playerOpen(): boolean {
+    return this.overlayState.playerOpen;
+  }
 
   /**
    * 收起时内容层柔退信号（seq 递增，写在 Index.closePlayer 的主动画闭包**外**，
    * 仅柔退路径递增）：控制区 120ms EaseIn 柔退淡出 + 回沉（末批退场 LAYER_EXIT_DELAY_CONTROL）；
    * 进度区（进度条 + 双侧时间）另走 0 延迟 + LAYER_EXIT_PROGRESS_MS(80ms) 单独快退。
    */
-  @StorageProp(STORE_PLAYER_CONTENT_EXIT) @Watch('onContentExit') contentExitSeq: number = 0;
+  @Computed get contentExitSeq(): number {
+    return this.overlayState.playerContentExit;
+  }
   /** 柔退闸门：onContentExit 置 true 后，在途的延迟入场闭包不得再把控制区点亮 */
   private exitRequested: boolean = false;
 
   /** 收起复位：入场状态回隐藏态（幂等兜底，见 playerOpen 注释） */
-  private onPlayerOpenChanged(): void {
+  @Monitor('playerOpen')
+  onPlayerOpenChanged(mon: IMonitor): void {
     if (this.playerOpen) {
       return;
     }
@@ -334,7 +360,8 @@ export struct ControlAreaComponent {
   }
 
   /** 柔退复位：控制区 120ms EaseIn 淡出 + 回沉 ENTRANCE_OFFSET_VP + 拦截在途延迟入场；进度区另走 80ms 快退 */
-  private onContentExit(): void {
+  @Monitor('contentExitSeq')
+  onContentExit(mon: IMonitor): void {
     this.exitRequested = true;
     this.getUIContext().animateTo(
       {
@@ -541,6 +568,56 @@ export struct ControlAreaComponent {
   }
 
   /**
+   * 在 PiLink（包名 com.chai.Pilink）打开原视频：与 openInBilibili 同口径
+   * 解析 BV 号与分 P（id 形如 BV…#cid → 查 getVideoDetail 换算 ?p=N），
+   * 通过显式包名 startAbility 拉起 PiLink 的 EntryAbility（声明了
+   * viewData + browsable skill，uri 用 https 视频页携带 p 参数）；
+   * 未安装 PiLink / 拉起失败时 toast 提示。
+   */
+  private async openInPilink(): Promise<void> {
+    const track: Track | null = this.currentTrack;
+    // 类型保护：@StorageLink 运行时可能送 undefined（=== null 拦不住）
+    if (track === null || track === undefined) {
+      this.toast('还没有正在播放的曲目');
+      return;
+    }
+    const id: string = track.id;
+    if (!id.startsWith('BV')) {
+      this.toast('这条没有对应的 B 站视频');
+      return;
+    }
+    const sep: number = id.indexOf('#');
+    const bvid: string = sep >= 0 ? id.substring(0, sep) : id;
+    const cidStr: string = sep >= 0 ? id.substring(sep + 1) : '';
+    let pSuffix: string = '';
+    if (cidStr.length > 0) {
+      try {
+        const detail: VideoDetail = await getVideoDetail(bvid);
+        const idx: number = detail.pages.findIndex((pg: VideoPageInfo): boolean => pg.cid === Number(cidStr));
+        if (idx > 0) {
+          pSuffix = `?p=${idx + 1}`;
+        }
+      } catch (e) {
+        console.error(`getVideoDetail for p-param failed: ${JSON.stringify(e)}`);
+      }
+    }
+    const ctx = this.getUIContext().getHostContext() as common.UIAbilityContext;
+    try {
+      await ctx.startAbility({
+        bundleName: 'com.chai.Pilink',
+        moduleName: 'entry',
+        abilityName: 'EntryAbility',
+        action: 'ohos.want.action.viewData',
+        entities: ['entity.system.browsable'],
+        uri: `https://www.bilibili.com/video/${bvid}${pSuffix}`
+      });
+    } catch (e) {
+      console.error(`openInPilink failed: ${JSON.stringify(e)}`);
+      this.toast('无法打开 PiLink，请确认已安装');
+    }
+  }
+
+  /**
    * 「进入 UP 主页」→ 站内页（UpSpacePage），HomePage.openUpSpace 同款。
    *
    * mid 两条来源：曲目自带 upMid（列表映射时已落）直接用，零请求；没有的
@@ -733,6 +810,8 @@ export struct ControlAreaComponent {
         result.push(id);
       } else if (id === PLAYER_FUNC_BILI && this.openInBiliEnabled) {
         result.push(id);
+      } else if (id === PLAYER_FUNC_PILINK && this.openInPilinkEnabled) {
+        result.push(id);
       } else if (id === PLAYER_FUNC_UP_SPACE && this.upSpaceEntryEnabled) {
         result.push(id);
       } else if (id === PLAYER_FUNC_VOLUME && this.volumeEntryEnabled && this.currentTrack !== null) {
@@ -802,13 +881,18 @@ export struct ControlAreaComponent {
    * 组合输入变化（顺序镜像 / 任一开关 / 回调统一入口）：页索引归零。
    * 组合变即页内容变，留在当前页会看到页面内容突变或索引越界，回第 0 页
    * （默认页，核心键所在）最不意外。Swiper 经 .index(this.funcPageIndex) 受控跳转。
+   * V2：所有组合输入都是 @Computed 域类镜像，单个 @Monitor 监听全部路径。
    */
-  private onFuncCompositionChanged(): void {
+  @Monitor('funcItemOrder', 'speedEnabled', 'openInBiliEnabled', 'openInPilinkEnabled', 'skipEntryEnabled',
+    'sleepEntryEnabled', 'upSpaceEntryEnabled', 'volumeEntryEnabled', 'chaptersEntryEnabled',
+    'descEntryEnabled', 'floatLyricEntryEnabled')
+  onFuncCompositionChanged(mon: IMonitor): void {
     this.funcPageIndex = 0;
   }
 
   /** 切歌 → 章节分段按曲重载（去重 / 竞态由 ChapterStore 内部令牌处理） */
-  private onTrackChanged(): void {
+  @Monitor('currentTrack')
+  onTrackChanged(mon: IMonitor): void {
     loadChaptersForTrack(this.currentTrack);
   }
 
@@ -1163,6 +1247,17 @@ export struct ControlAreaComponent {
         }
       })
         .accessibilityText('在 B 站打开原视频')
+    } else if (itemId === PLAYER_FUNC_PILINK) {
+      // 在 PiLink 打开原视频：显式包名 com.chai.Pilink 拉起，分 P 精确到 ?p=N。
+      BounceIconButton({
+        icon: $r('sys.symbol.arrow_up_right'),
+        iconSize: this.funcIconSize(),
+        buttonSize: this.funcButtonSize(),
+        onTap: (): void => {
+          this.openInPilink();
+        }
+      })
+        .accessibilityText('在 PiLink 打开原视频')
     } else if (itemId === PLAYER_FUNC_UP_SPACE) {
       // 进入 UP 主页：收起播放页 overlay 并跳转当前曲 UP 的站内主页
       // （UpSpacePage）；mid 缺失时经 getVideoDetail 解析（openUpSpace 注释）。
@@ -1191,7 +1286,7 @@ export struct ControlAreaComponent {
           this.showChapterSheet = true;
         }
       })
-        .bindSheet($$this.showChapterSheet, this.ChapterSheetHost(), {
+        .bindSheet(this.showChapterSheet!!, this.ChapterSheetHost(), {
           // 大窗（≥840vp）POPUP 弹层收得回 + 手机底部样式，队列弹层同款配置
           preferType: SheetType.POPUP,
           enableOutsideInteractive: false,
@@ -1217,7 +1312,7 @@ export struct ControlAreaComponent {
           this.showDescSheet = true;
         }
       })
-        .bindSheet($$this.showDescSheet, this.DescSheetHost(), {
+        .bindSheet(this.showDescSheet!!, this.DescSheetHost(), {
           // 大窗（≥840vp）POPUP 弹层收得回 + 手机底部样式，队列 / 分段弹层同款配置
           preferType: SheetType.POPUP,
           enableOutsideInteractive: false,
@@ -1334,7 +1429,7 @@ export struct ControlAreaComponent {
       .onChange((index: number): void => {
         this.funcPageIndex = index;
       })
-      .bindSheet($$this.showQueueSheet, this.QueueSheetHost(), {
+      .bindSheet(this.showQueueSheet!!, this.QueueSheetHost(), {
         // 大窗（≥840vp）默认 POPUP（跟手）小窗：外区默认可交互、无遮罩 ——
         // 弹层收不回。显式 POPUP 恢复原小窗外观，enableOutsideInteractive:
         // false 补遮罩与点外关闭；手机（<600vp）只支持底部样式，回退原行为。
@@ -1424,13 +1519,23 @@ export struct ControlAreaComponent {
   /** 队列弹层宿主：bindSheet 只收 CustomBuilder，包一层共享 QueueSheet */
   @Builder
   QueueSheetHost(): void {
-    QueueSheet({ showSheet: this.showQueueSheet })
+    QueueSheet({
+      showSheet: this.showQueueSheet,
+      onRequestClose: (): void => {
+        this.showQueueSheet = false;
+      }
+    })
   }
 
   /** 分段列表弹层宿主：bindSheet 只收 CustomBuilder，包一层共享 ChapterSheet */
   @Builder
   ChapterSheetHost(): void {
-    ChapterSheet({ showSheet: this.showChapterSheet })
+    ChapterSheet({
+      showSheet: this.showChapterSheet,
+      onRequestClose: (): void => {
+        this.showChapterSheet = false;
+      }
+    })
   }
 
   /** 「视频简介」弹层宿主：bindSheet 只收 CustomBuilder，包一层共享 DescSheet */

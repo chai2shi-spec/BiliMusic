@@ -16,7 +16,7 @@ import http from '@ohos.net.http';
 import fs from '@ohos.file.fs';
 import hilog from '@ohos.hilog';
 import common from '@ohos.app.ability.common';
-import { BiliApiError, extractAudioFromVideo, expandVideoParts, fetchLiveStreamUrls, LiveStreamUrls, qualityDowngradePlan } from '../api/BilibiliApi';
+import { AudioAreaPlayUrls, BiliApiError, extractAudioFromVideo, expandVideoParts, fetchAudioAreaPlayUrls, fetchLiveStreamUrls, LiveStreamUrls, qualityDowngradePlan } from '../api/BilibiliApi';
 import { util } from '@kit.ArkTS';
 import { call, observer } from '@kit.TelephonyKit';
 import { buildChapterTrack, chapterTrackId, getLyricForChapter, getLyricForTrack, getLyricOffset } from '../api/LyricsApi';
@@ -35,6 +35,7 @@ import { skipIntroSecOf, skipOutroSecOf } from '../service/IntroSkipStore';
 import { trackVolumeGainOf, setTrackVolumeRecord } from '../service/TrackVolumeStore';
 import { BackgroundPlayback } from '../service/BackgroundPlayback';
 import { AudioRouteWatcher } from '../service/AudioRouteWatcher';
+import { UsbDacManager } from '../service/UsbDacManager';
 import { upgradeBuvidCookie } from '../service/BiliDevice';
 import {
   PLAYBACK_LOG_INFO,
@@ -47,11 +48,13 @@ import { loadChaptersForTrack, setChapterPublishListener } from '../service/Chap
 import { notifyPlaybackHint } from '../common/ToastChannel';
 import { AppPreferences } from '../preferences/AppPreferences';
 import { hasNetwork, isUnmeteredNetwork } from '../utils/NetworkUtil';
+import { sleep } from '../utils/AsyncUtil';
 import { toThumbUrl } from '../utils/TextUtil';
 import { CdnLineOption, CDN_LINE_AUTO, probeCdnLinesInOrder, setAutoPickedCdnLine } from '../utils/CdnLine';
 import { BILI_REFERER, LOCK_CARD_SLEEP_MINUTES } from '../common/Constants';
 import {
   AppSettings,
+  buildTrack,
   downloadQualityId,
   LyricLine,
   LyricResult,
@@ -494,6 +497,14 @@ export class MusicPlayer {
    * （见 ensurePlayer），提前关会让仍在解码的实例读到无效 fd。
    */
   private localFile: fs.File | null = null;
+  /**
+   * 当前挂载的本地文件字节数（switchSourceLocal 成功挂载时记录，0 = 非本地音源）。
+   * 用途：durationUpdate 拿到真实时长后按「大小 × 8 ÷ 秒数」反算实测码率，
+   * 回写 STORE_CURRENT_TRACK.audioBandwidth —— 本地文件没经过 playurl 解析，
+   * 不反算播放页就只能显示「本地文件」而没有码率（与项目「回显实测码率」的
+   * 既有原则不符）。生命周期与 localSourceLocal 同步：在线换源 / 关句柄时归零。
+   */
+  private localSourceSize: number = 0;
 
   private queue: Track[] = [];
   private currentIndex: number = -1;
@@ -866,6 +877,14 @@ export class MusicPlayer {
     this.playbackSpeed = (AppStorage.get(STORE_PLAYBACK_SPEED) as number) ?? 1.0;
 
     this.startAudioRouteWatch();
+    // USB DAC 输出（阶段 1）：读偏好 + 探测支持 + 开监听 + 若开则重下发路由。
+    // 放 init 早期、restoreState 之前；全程 try/catch，失败不影响播放。
+    try {
+      UsbDacManager.getInstance().resume();
+    } catch (e) {
+      const detail: string = e instanceof Error ? `${e.name}: ${e.message}` : JSON.stringify(e);
+      console.warn(`usb dac resume failed: ${detail}`);
+    }
     // 通话状态订阅：来电/通话中自动暂停，挂断自动恢复（见 startCallStateWatch）
     this.startCallStateWatch();
     // 音频会话停用监听（对账点 C）：系统停用（超时 / 被抢）即刻作废混音记账，
@@ -884,14 +903,15 @@ export class MusicPlayer {
   /**
    * 订阅音频路由变化：**音乐流输出从蓝牙切走、且蓝牙设备确实断开时暂停**；
    * 反向迁移（**蓝牙耳机/音箱接入成为首选输出**）走「连接蓝牙自动播放」
-   * （播放设置开关，默认关）。
+   * （播放设置开关，默认关）；**输出从 USB（DAC）切走、且 USB 音频设备确实
+   * 全部移除（拔出）时同样暂停**。
    *
    * 判据在 AudioRouteWatcher：监听**音乐流首选输出设备**（preferOutputDeviceChange
    * ForRendererInfo）而不是全局 deviceChange —— 后者不与音频流绑定（FAQ
    * faqs-audio-17），「蓝牙连着但用扬声器外放、锁屏时系统回收闲置蓝牙通路」会被
    * 误判成「蓝牙断开」而错误暂停。
    *
-   * 为什么不能靠系统自动处理：耳机一断，系统会把声音切到扬声器继续播，
+   * 为什么不能靠系统自动处理：耳机一断 / DAC 一拔，系统会把声音切到扬声器继续播，
    * 「耳边突然外放」比停下来更糟（用户会以为 App 出 bug）。
    *
    * 断开侧两条前置判断，避免无谓地打断用户：
@@ -904,6 +924,11 @@ export class MusicPlayer {
    * 瞬态路由翻转）再 play() —— 无播放快照时 play() 静默 no-op（与「启动时自动
    * 播放」同一路径），与「蓝牙断开自动暂停」对称：断开即停、重连即续。
    * 进程被杀后无监听，属平台限制（开关副文案已注明「应用需在运行中」）。
+   *
+   * USB 侧（见 onUsbDacLost）：只认「USB → 非 USB」迁移 + USB 设备确实全部移除，
+   * 用户把输出强选到扬声器（DAC 还插着）不打断；应用级强制路由不可用的机型上
+   * 系统默认路由指向 DAC 的场景同样覆盖（判据对准音乐流实际输出，不依赖
+   * UsbDacManager 的路由状态）。
    */
   private startAudioRouteWatch(): void {
     AudioRouteWatcher.getInstance().start((): void => {
@@ -916,7 +941,27 @@ export class MusicPlayer {
       this.notifyHint('蓝牙已断开，已暂停播放');
     }, (): void => {
       this.onBluetoothGained();
+    }, (): void => {
+      this.onUsbDacLost();
     });
+  }
+
+  /**
+   * USB DAC 输出丢失（音乐流首选输出「USB → 非 USB」迁移，且 USB 音频设备确实
+   * 全部移除，即 DAC 拔出）→ 暂停播放。
+   *
+   * 与「蓝牙断开自动暂停」同源：DAC 拔出后系统会把声音切到手机扬声器继续播，
+   * 「突然外放」比停下来更糟。用户在播控中心把输出强选到扬声器（DAC 还插着）
+   * 不触发（AudioRouteWatcher 的迁移后核查已排除）。
+   */
+  private onUsbDacLost(): void {
+    const playing: boolean = (AppStorage.get(STORE_IS_PLAYING) as boolean) ?? false;
+    if (!playing) {
+      return;
+    }
+    console.info('usb dac lost while playing -> pause');
+    this.pause();
+    this.notifyHint('USB DAC 已断开，已暂停播放');
   }
 
   /**
@@ -1540,6 +1585,9 @@ export class MusicPlayer {
       // 列表侧没有时长的曲目，首次 setAVMetadata 不带 duration（横幅画不出进度条 / 时间）。
       // 真实时长解析出来后整体补报一次元数据；已报过相同时长则跳过。
       this.republishSessionDuration();
+      // 本地文件：真实时长就位后反算实测码率回显
+      // （在线音源的 bandwidth 来自 playurl 解析，不走这里）
+      this.backfillLocalBitrate(duration);
     });
 
     player.on('error', (err: object): void => {
@@ -2578,34 +2626,52 @@ export class MusicPlayer {
    * 显示位（≤ ~500px），较旧 256 档像素量 ×4（旧实现 16:9 原图直解 256×256，
    * 锁屏/实况窗封面被压扁且模糊）。
    * 失败返回 null（封面非必需，绝不能让元数据上报中断）。
+   *
+   * 瞬时网络错误（2300006 DNS 解析失败 / 连接超时等）带退避重试：单次请求
+   * 偶发 DNS 抖动失败后，若不重试，封面要等下一次 'playing'（暂停→恢复 /
+   * 切歌）才有机会补报，期间实况窗封面整曲不更新（用户反馈「偶发实况窗
+   * 封面不更新」的根因）。最多 3 次（2s / 5s 退避），全部失败仍返回 null，
+   * 由 pendingMetadataTrack 保留的暂停→恢复路径兜底重试。重试期间切歌的
+   * 过期结果由 publishPendingCover 的竞态校验丢弃（release 防 Native 泄漏）。
    */
   private async loadCoverPixelMap(url: string): Promise<image.PixelMap | null> {
-    const httpReq = http.createHttp();
-    try {
-      // 方形 CDN 裁切：16:9 原图先由服务端居中方裁到 512×512 再下载，
-      // 与下方 512×512 解码目标同比例，锁屏/实况窗封面零变形。
-      const resp: http.HttpResponse = await httpReq.request(toThumbUrl(url, 512), {
-        method: http.RequestMethod.GET,
-        header: { Referer: BILI_REFERER },
-        connectTimeout: 10000,
-        readTimeout: 10000,
-        expectDataType: http.HttpDataType.ARRAY_BUFFER
-      });
-      if (resp.responseCode !== 200 || !resp.result) {
-        return null;
+    const retryDelaysMs: number[] = [2000, 5000];
+    let lastError: string = '';
+    for (let attempt: number = 0; attempt <= retryDelaysMs.length; attempt++) {
+      if (attempt > 0) {
+        await sleep(retryDelaysMs[attempt - 1]);
       }
-      const data: ArrayBuffer = resp.result as ArrayBuffer;
-      const src: image.ImageSource = image.createImageSource(data);
-      // 降采样解码：512×512 对齐 CDN 方形裁切源（媒体胶囊/锁屏卡片 3x 屏
-      // 显示位 ≤ ~500px），方形源 + 方形目标，零变形。
-      const opts: image.DecodingOptions = { desiredSize: { width: 512, height: 512 } };
-      return await src.createPixelMap(opts);
-    } catch (e) {
-      console.error(`loadCoverPixelMap failed: ${JSON.stringify(e)}`);
-      return null;
-    } finally {
-      httpReq.destroy();
+      const httpReq = http.createHttp();
+      try {
+        // 方形 CDN 裁切：16:9 原图先由服务端居中方裁到 512×512 再下载，
+        // 与下方 512×512 解码目标同比例，锁屏/实况窗封面零变形。
+        const resp: http.HttpResponse = await httpReq.request(toThumbUrl(url, 512), {
+          method: http.RequestMethod.GET,
+          header: { Referer: BILI_REFERER },
+          connectTimeout: 10000,
+          readTimeout: 10000,
+          expectDataType: http.HttpDataType.ARRAY_BUFFER
+        });
+        if (resp.responseCode !== 200 || !resp.result) {
+          lastError = `HTTP ${resp.responseCode}`;
+          continue;
+        }
+        const data: ArrayBuffer = resp.result as ArrayBuffer;
+        const src: image.ImageSource = image.createImageSource(data);
+        // 降采样解码：512×512 对齐 CDN 方形裁切源（媒体胶囊/锁屏卡片 3x 屏
+        // 显示位 ≤ ~500px），方形源 + 方形目标，零变形。
+        const opts: image.DecodingOptions = { desiredSize: { width: 512, height: 512 } };
+        return await src.createPixelMap(opts);
+      } catch (e) {
+        const err: BusinessError = e as BusinessError;
+        lastError = `${err.code} ${err.message}`;
+        console.error(`loadCoverPixelMap attempt ${attempt + 1} failed: ${lastError}`);
+      } finally {
+        httpReq.destroy();
+      }
     }
+    console.error(`loadCoverPixelMap failed after retries: ${lastError}`);
+    return null;
   }
 
   /**
@@ -2745,6 +2811,11 @@ export class MusicPlayer {
       const localPath: string = track.localFilePath ?? '';
       if (localPath.length > 0) {
         // 本地文件不需要解析音源
+        return;
+      }
+      // 音频区条目：音源走 music-service-c 直链（不进 sourceCache，直链短时效），
+      // extractAudioFromVideo 对它（bvid 恒空）必然失败，跳过预取
+      if (track.isAudioArea === true) {
         return;
       }
       // 听后缓存命中：切过去走 loadAndPlay 的本地链路，无需预解析音源
@@ -2955,6 +3026,43 @@ export class MusicPlayer {
   }
 
   /**
+   * 构造音频区条目的「已解析」形态：把重新取到的 m4a/flac 直链填进 audioUrl。
+   * 不走 mergeTrack —— 它的点播语义（bvid/aid/cid 音源侧优先）对音频区全部
+   * 无意义，且其返回的字面量会丢 isAudioArea/auId 标记，音频区条目一旦
+   * 经过它就再也走不回音频区链路。
+   * 首条直链为主链，其余进 audioBackupUrls（恢复链的备用直链梯级照常生效）。
+   * duration 属点播语义（音频区作品时长固定），保留列表侧值。
+   */
+  private buildAudioAreaTrack(track: Track, urls: AudioAreaPlayUrls): Track {
+    return {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      coverUrl: track.coverUrl,
+      duration: track.duration,
+      videoUrl: '',
+      bvid: '',
+      aid: '',
+      cid: '',
+      upMid: track.upMid,
+      playCount: track.playCount,
+      pubdate: track.pubdate,
+      playedAt: track.playedAt,
+      lastPosSec: track.lastPosSec ?? 0,
+      isLiked: track.isLiked,
+      likedAt: track.likedAt,
+      addedAt: track.addedAt,
+      audioUrl: urls.urls.length > 0 ? urls.urls[0] : '',
+      audioQuality: 0,
+      audioBandwidth: 0,
+      audioMimeType: urls.mimeType,
+      audioBackupUrls: urls.urls.slice(1),
+      isAudioArea: true,
+      auId: track.auId
+    };
+  }
+
+  /**
    * 重新解析当前曲目的音源并换源。
    *
    * @returns true = 新音源已交给播放器；false = 解析或挂载失败
@@ -2972,6 +3080,11 @@ export class MusicPlayer {
     // reload 的职责只是给**当前曲目**重试一次音源，跟随当前 token 即可。
     const token: number = this.loadToken;
     this.isPreparing = true;
+    // ── 音频区分支：音频区直链约 3 小时时效，过期后点播的 bvid 重解析对它
+    // 无意义（bvid 恒空），唯一正确的恢复是按 auId 重新取流。──
+    if (track.isAudioArea === true) {
+      return this.reloadAudioAreaSource(track, token);
+    }
     try {
       // refresh=true：走到重试说明播放器报了 error，最常见的原因就是缓存里的
       // 直链已过期（CDN 签名失效）。必须绕过缓存重新解析，否则会拿同一条过期
@@ -3015,6 +3128,48 @@ export class MusicPlayer {
         // 下一次 reload 会落在（可能已升级的）新指纹上
         this.healBuvidForRiskControl();
       }
+      return false;
+    }
+  }
+
+  /**
+   * 音频区音源重解析：按 auId 重新取 m4a/flac 直链并换源（恢复链的②级，
+   * ①备用直链 / ①½ CDN 线路探测两级对音频区照常生效，走完才到这里）。
+   * 直链属点播语义（可 seek），换源前把出错位置登记进 pendingSeekTo，
+   * 新实例 prepared 后定位回出错位置续播（与备用直链分支同款机制）。
+   * 失败返回 false 交由 recoverFromStall 收口，不在这里弹提示。
+   */
+  private async reloadAudioAreaSource(track: Track, token: number): Promise<boolean> {
+    const auid: string = track.auId ?? '';
+    if (auid.length === 0) {
+      // 快照恢复的旧条目丢了作品 id：无法重取流，直接交还恢复链收口
+      this.isPreparing = false;
+      this.lastRecoverError = 'audio area track missing auId';
+      return false;
+    }
+    try {
+      const auUrls: AudioAreaPlayUrls = await fetchAudioAreaPlayUrls(auid);
+      if (token !== this.loadToken) {
+        return false;
+      }
+      const updated: Track = this.buildAudioAreaTrack(track, auUrls);
+      this.setStore(STORE_CURRENT_TRACK, updated);
+      this.lastPlayableTrack = updated;
+      const resumeAt: number = (AppStorage.get(STORE_PROGRESS) as number) ?? 0;
+      if (resumeAt > 0) {
+        this.pendingSeekTo = resumeAt;
+        this.pendingAutoPlayAfterSeek = true;
+      }
+      // quiet=true：恢复链内部尝试，失败由 recoverFromStall 继续收口
+      const attached: boolean = await this.switchSource(updated.audioUrl, token, true);
+      this.isPreparing = false;
+      return attached;
+    } catch (e) {
+      this.isPreparing = false;
+      this.setStore(STORE_LOADING_AUDIO, false);
+      const detail: string = e instanceof Error ? `${e.name}: ${e.message}` : JSON.stringify(e);
+      this.lastRecoverError = detail;
+      plogWarn(`reload audio area source failed: ${detail}`);
       return false;
     }
   }
@@ -3415,6 +3570,7 @@ export class MusicPlayer {
     // 本地/在线互斥，此处清本地标记（switchSourceLocal 成功时会置位）
     this.lastResolvedPlayUrl = url;
     this.lastSourceLocal = false;
+    this.localSourceSize = 0;
     // true = 音源已经交给播放器（音频这一侧已经有着落），
     // 调用方据此区分「真的没挂上音源」与「挂上之后收尾环节才出的岔子」。
     return true;
@@ -3526,6 +3682,8 @@ export class MusicPlayer {
     }
     // 本地文件跨设备不可访问：置位本地标记，setupCast / pushCastItem 据此拒投
     this.lastSourceLocal = true;
+    // 记录文件字节数：durationUpdate 回调据此反算实测码率（见字段注释）
+    this.localSourceSize = size;
     this.lastResolvedPlayUrl = '';
     return 'ok';
   }
@@ -3660,6 +3818,8 @@ export class MusicPlayer {
   private closeLocalFile(): void {
     const file: fs.File | null = this.localFile;
     this.localFile = null;
+    // 句柄回收 = 本地音源生命周期结束，反算用的文件大小一并作废
+    this.localSourceSize = 0;
     if (!file) {
       return;
     }
@@ -3667,6 +3827,46 @@ export class MusicPlayer {
     fs.close(file.fd).catch((e: object): void => {
       console.error(`close local audio failed: ${JSON.stringify(e)}`);
     });
+  }
+
+  /**
+   * 本地文件实测码率反算：durationUpdate 给出真实时长后，按
+   * 「文件字节数 × 8 ÷ 秒数」回写 `STORE_CURRENT_TRACK.audioBandwidth`，
+   * 播放页据此显示「本地文件 · xxx kbps」（本地条目没经过 playurl 解析，
+   * 不反算就永远显示不出码率）。口径与 durlToAudioSelection 的反算一致。
+   *
+   * 为什么不在挂载时就算：两个因子里的时长只有播放器 prepared 之后才可信
+   * （曲目自带 duration 对本地条目常为 0 或粗略值），durationUpdate 正是它就位的时刻。
+   *
+   * 回写必须克隆新对象：setStore 塞同一引用不触发 @StorageLink 重渲染，
+   * 播放页码率文案不会翻新。buildTrack 不覆盖 addedAt / audioBackupUrls，
+   * 克隆后手工回填（同 sanitizePersistedTrack 的兜底口径）。克隆只进
+   * STORE_CURRENT_TRACK，队列 / 最近播放等共享引用不受影响；随后的例行
+   * 落盘经 slimTrack 带上 audioBandwidth，重启后无需重算。
+   */
+  private backfillLocalBitrate(durationMs: number): void {
+    if (!this.lastSourceLocal || !(this.localSourceSize > 0) || !(durationMs > 0)) {
+      return;
+    }
+    const track: Track | null = (AppStorage.get(STORE_CURRENT_TRACK) as Track) ?? null;
+    // 类型保护：@StorageLink 的 Track | null 运行时可能被写入 undefined
+    if (track === null || track === undefined) {
+      return;
+    }
+    // 只补本地条目；已有真实码率（在线解析回写 / 重启快照恢复）的不覆盖
+    if ((track.localFilePath ?? '').length === 0 || track.audioBandwidth > 0) {
+      return;
+    }
+    const bandwidth: number = Math.round((this.localSourceSize * 8) / (durationMs / 1000));
+    if (!(bandwidth > 0)) {
+      return;
+    }
+    const updated: Track = buildTrack(track);
+    updated.audioBandwidth = bandwidth;
+    updated.addedAt = track.addedAt;
+    updated.audioBackupUrls = track.audioBackupUrls;
+    this.setStore(STORE_CURRENT_TRACK, updated);
+    plogInfo(`local audio bitrate backfilled: ${bandwidth} bps`);
   }
 
   /**
@@ -4449,6 +4649,19 @@ export class MusicPlayer {
             return;
           }
           updated = this.buildLiveTrack(track, liveUrls);
+        }
+      } else if (track.isAudioArea === true) {
+        // ── 音频区分支（isAudioArea）：音源是音乐中心外独立音频投稿的
+        // m4a/flac 直链（music-service-c/web/url 下发，约 3 小时时效），
+        // 不走 extractAudioFromVideo 的 bvid 点播解析（音频区没有 bvid），
+        // 更不进 sourceCache —— 直链时效短，缓存即过期。audioUrl 为空 =
+        // 深链/队列快照刚构建的音频区条目，按 auId 实时取流。──
+        if (track.audioUrl.length === 0) {
+          const auUrls: AudioAreaPlayUrls = await fetchAudioAreaPlayUrls(track.auId ?? '');
+          if (token !== this.loadToken) {
+            return;
+          }
+          updated = this.buildAudioAreaTrack(track, auUrls);
         }
       } else {
         // ⚠️ 播放音质跟随用户设置（AppSettings.playQuality）：
@@ -5266,11 +5479,19 @@ export class MusicPlayer {
     // 只由 playTrack 把播放游标（currentIndex）对准该曲位置——播完后 next()
     // 从它的下一首继续。旧实现无条件把点播曲挪到队首并置游标 0，队列顺序被
     // 打乱，第十首播完回到第二首（上次点播被挪到队首的曲）就是这么来的。
-    // 队列外的点播（搜索结果 / 首页推荐等）保持原有「插队首」语义不变。
+    // 队列外的点播（搜索结果 / 首页推荐等）：正在播歌时插到当前播放曲的
+    // 下一首位置（队列弹层里紧跟当前曲，原有顺序不被顶到队首），没有在播
+    // 的曲时才落到队首。
     const inQueue: boolean = this.queue.some((t: Track): boolean => t.id === track.id);
     if (!inQueue) {
       const filtered: Track[] = this.queue.filter((t: Track): boolean => t.id !== track.id);
-      this.queue = [track, ...filtered];
+      const curId: string = this.currentTrackSnapshot()?.id ?? '';
+      let at: number = curId.length > 0 ? filtered.findIndex((t: Track): boolean => t.id === curId) : -1;
+      if (at < 0 && this.currentIndex >= 0 && this.currentIndex < filtered.length) {
+        at = this.currentIndex;
+      }
+      const insertAt: number = at >= 0 ? Math.min(at + 1, filtered.length) : 0;
+      this.queue = [...filtered.slice(0, insertAt), track, ...filtered.slice(insertAt)];
       this.shuffledQueue = this.shuffle(this.queue);
       this.syncQueue();
       this.markQueueDirty();

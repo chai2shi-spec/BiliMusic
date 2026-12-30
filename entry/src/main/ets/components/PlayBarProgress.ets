@@ -14,12 +14,9 @@
  * 承担（CONTENT_FADE_MS，与 Body 淡入淡出共用同一时长）。
  */
 
-import {
-  STORE_PROGRESS,
-  STORE_DURATION,
-  STORE_THEME_PRIMARY
-} from '../common/Constants';
 import { MaterialCompat } from '../utils/MaterialCompat';
+import { PlayerState } from '../common/state/PlayerState';
+import { ThemeState } from '../common/state/ThemeState';
 
 /** 收起态圆环进度描边宽（vp）：同尺寸叠在圆盘边缘、盖在封面上 */
 const RING_STROKE_VP: number = 2.5;
@@ -43,16 +40,27 @@ export const CONTENT_FADE_MS: number = 400;
  * 侧；本组件只管 duration<=0（加载中 / 未解析）不渲染，切歌瞬间随清零短暂
  * 隐藏属预期。底轨透明：封面不被灰圈压住，只显示主题色弧线。
  */
-@Component
+@ComponentV2
 export struct PlayBarRingProgress {
+  player: PlayerState = PlayerState.instance();
+  theme: ThemeState = ThemeState.instance();
   /** 播放进度（秒，500ms 分桶推送）：只读订阅，播放内核 MusicPlayer 唯一写入 */
-  @StorageProp(STORE_PROGRESS) progressSec: number = 0;
+  @Computed
+  get progressSec(): number {
+    return this.player.progress;
+  }
   /** 曲目总时长（秒）：<=0（加载中 / 未解析）时不渲染 */
-  @StorageProp(STORE_DURATION) durationSec: number = 0;
+  @Computed
+  get durationSec(): number {
+    return this.player.duration;
+  }
   /** 主题色主色（hex 字符串，ThemeColors 发布）：进度弧线用色，切主题即时跟随 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /** 圆盘边长（vp）= 环外径（PlayBar 的 discSizeVp 运行时值传入） */
-  @Prop sizeVp: number = 40;
+  @Param sizeVp: number = 40;
 
   build() {
     if (this.durationSec > 0) {
@@ -76,14 +84,25 @@ export struct PlayBarRingProgress {
  * 挂载条件（bodyVisible + miniBarProgress）在 PlayBar 侧；本组件只管
  * duration<=0（加载中 / 未解析）不渲染。
  */
-@Component
+@ComponentV2
 export struct PlayBarLineProgress {
+  player: PlayerState = PlayerState.instance();
+  theme: ThemeState = ThemeState.instance();
   /** 播放进度（秒，500ms 分桶推送）：只读订阅，播放内核 MusicPlayer 唯一写入 */
-  @StorageProp(STORE_PROGRESS) progressSec: number = 0;
+  @Computed
+  get progressSec(): number {
+    return this.player.progress;
+  }
   /** 曲目总时长（秒）：<=0（加载中 / 未解析）时不渲染 */
-  @StorageProp(STORE_DURATION) durationSec: number = 0;
+  @Computed
+  get durationSec(): number {
+    return this.player.duration;
+  }
   /** 主题色主色（hex 字符串，ThemeColors 发布）：进度与底轨用色，切主题即时跟随 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
 
   /** 播放进度比例（0~1，钳制）：duration<=0 返回 0（该情形下进度条不渲染） */
   private progressPct(): number {

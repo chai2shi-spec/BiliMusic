@@ -59,14 +59,11 @@ import {
   HdsBarStyle
 } from '@kit.UIDesignKit';
 import {
-  STORE_NAV_BAR_BOTTOM,
-  STORE_NAV_INDICATOR_BOTTOM,
-  STORE_THEME_PRIMARY,
-  STORE_MAIN_MINI_BAR_WIDTH,
-  STORE_IMMERSIVE_MATERIAL_TIER,
   GLOW_ALPHA
 } from '../common/Constants';
-import { IMMERSIVE_TIER_EXQUISITE } from '../model/MusicModels';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { PlayerOverlayState } from '../common/state/PlayerOverlayState';
 
 /**
  * miniBar 宽度预算里的左右边距分量（vp，对齐首页内容区 NAV_H_PADDING 口径）。
@@ -99,30 +96,48 @@ const SUB_PAGE_HIDDEN_TAB_WIDTH_VP: number = 2;
  */
 const SUB_PAGE_BAR_GAP_BUDGET_VP: number = 16;
 
-@Component
+@ComponentV2
 export struct SubPagePlayBar {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  playerOverlay: PlayerOverlayState = PlayerOverlayState.instance();
   /** 三键导航栏避让区高度（vp，TYPE_SYSTEM.bottomRect）：>0 即三键导航，完整避让 */
-  @StorageLink(STORE_NAV_BAR_BOTTOM) navBarBottom: number = 0;
+  @Computed
+  get navBarBottom(): number {
+    return this.layout.navBarBottom;
+  }
   /** 手势指示条避让区高度（vp）：手势导航下完整避开指示条 */
-  @StorageLink(STORE_NAV_INDICATOR_BOTTOM) navIndicatorBottom: number = 0;
+  @Computed
+  get navIndicatorBottom(): number {
+    return this.layout.navIndicatorBottom;
+  }
   /** 主题色主色（hex 字符串，ThemeColors 发布）：lightColor 光晕用色，切主题即时跟随 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
 
   /**
    * 一级页 miniBar 展开态槽位实测宽（vp，0 = 尚未测量，见 Constants 键注释）：
    * Index.onBarStyleChange 回写。宽度直接采用该值 —— 与一级页底栏恒同宽
    * （自算「载体宽 − 50 封顶 600」与一级页 HDS 默认宽天然不等）。
    */
-  @StorageProp(STORE_MAIN_MINI_BAR_WIDTH) mainMiniBarWidthVp: number = 0;
+  @Computed
+  get mainMiniBarWidthVp(): number {
+    return this.playerOverlay.mainMiniBarWidth;
+  }
 
   /** 载体实铺宽度（vp，onAreaChange 回写）：折叠开合 / 分屏 / 转屏自动更新 */
-  @State hostWidthVp: number = 0;
+  @Local hostWidthVp: number = 0;
 
   /**
    * 沉浸光感材质档位（设置 → 外观三档选择，AppSettings.immersiveMaterialTier
    * 的运行时镜像）：exquisite / gentle / smooth。
    */
-  @StorageProp(STORE_IMMERSIVE_MATERIAL_TIER) materialTier: string = IMMERSIVE_TIER_EXQUISITE;
+  @Computed
+  get materialTier(): string {
+    return this.theme.immersiveMaterialTier;
+  }
 
   /** HDS 控制器：onBarStyleChange 里把意外收起的 miniBar 拉回 EXPAND */
   private tabController: HdsTabsController = new HdsTabsController();

@@ -98,7 +98,7 @@ let alertOpened: boolean = false;
  * 「第二个坑」）。宿主不渲染任何东西 —— 它只是 controller 的容器，真正的 UI
  * 由 controller.open() 拉起。挂在 `Index.ets` 根部（与 AppToast 同级）。
  */
-@Component
+@ComponentV2
 export struct AppDialogHost {
   /**
    * 确认弹窗 controller：每次 `openAlert()` 按当次槽值重建（faqs-arkui-555，

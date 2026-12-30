@@ -20,12 +20,9 @@
  * 自绘顶栏渐变模糊层 + 400ms 右滑入转场 + 系统返回拦截。
  */
 
-import {
-  CONTENT_END_OFFSET,
-  STORE_CURRENT_TRACK,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP
-} from '../common/Constants';
+import { CONTENT_END_OFFSET } from '../common/Constants';
+import { LayoutState } from '../common/state/LayoutState';
+import { PlayerState } from '../common/state/PlayerState';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { NAV_TRANSITION_MS } from '../common/constants/InteractionConstants';
 import { BarNarrowShell } from '../components/BarNarrowShell';
@@ -69,24 +66,34 @@ interface CachedSongRow {
   bvid: string;
 }
 
-@Component
+@ComponentV2
 export struct ListenCacheListPage {
+  layout: LayoutState = LayoutState.instance();
+  playerState: PlayerState = PlayerState.instance();
   /** 状态栏高度（vp）：HDS 标题栏 avoidLayoutSafeArea 后的占位让位量 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：内容末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 正在播放的曲目：行点击判定是否当前曲目（是则切换播放/暂停） */
-  @StorageLink(STORE_CURRENT_TRACK) currentTrack: Track | null = null;
+  @Computed get currentTrack(): Track | null {
+    return this.playerState.currentTrack;
+  }
   /** 子页转场横移量（相对页面自身宽度） */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
   /** 缓存歌曲行（aboutToAppear 异步加载） */
-  @State rows: CachedSongRow[] = [];
+  @Local rows: CachedSongRow[] = [];
   /** 加载中（首帧占位动效，加载完成即翻 false） */
-  @State loading: boolean = true;
+  @Local loading: boolean = true;
   /** 汇总行（「共 N 首 · 总计 X」，空缓存 / 加载中为空串不占位） */
-  @State summaryText: string = '';
+  @Local summaryText: string = '';
   /** 内容滚动控制器：滚动模糊与 HDS bindToScrollable 共用 */
   private pageScroller: Scroller = new Scroller();
   /** 自绘顶栏渐变模糊层进度更新器（子页标准样板同款命令式驱动） */

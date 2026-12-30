@@ -25,12 +25,7 @@
 import common from '@ohos.app.ability.common';
 import { BusinessError } from '@kit.BasicServicesKit';
 import {
-  CONTENT_END_OFFSET,
-  STORE_CLOUD_SYNC_REV,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_ON,
-  STORE_THEME_PRIMARY
+  CONTENT_END_OFFSET
 } from '../common/Constants';
 import { Playlist } from '../model/MusicModels';
 import { getPlaylistsForSync, LibraryStore } from '../service/LibraryStore';
@@ -67,7 +62,6 @@ import { formatRelativeTime } from '../utils/TextUtil';
 import { formatBytes } from '../utils/SettingsShared';
 import { showAppToast } from '../components/AppToast';
 import { showAppInfoDialog, showConfirm } from '../components/AppAlertDialog';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { TwoColumnLayout } from '../common/utils/TwoColumnList';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { NAV_TRANSITION_MS, BUTTON_RADIUS_VP } from '../common/constants/InteractionConstants';
@@ -79,6 +73,9 @@ import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { BarNarrowShell } from '../components/BarNarrowShell';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { SignalsState } from '../common/state/SignalsState';
 import {
   ButtonMaterialModifier,
   makeButtonMaterialModifier
@@ -92,60 +89,86 @@ import {
  */
 const CLOUD_STATS_REFRESH_MS: number = 8000;
 
-@Component
+@ComponentV2
 export struct CloudSyncPage {
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  signals: SignalsState = SignalsState.instance();
   /** 状态栏高度（vp）：HDS 标题栏 avoidLayoutSafeArea 后栏顶 = safeTop，内容让位量要含它 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：内容末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 当前横竖屏（Index 常驻注册写入）：内容列 840 口径取值用 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /** 主题色运行时值：开关 / 按钮跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
-  /** 云同步页刷新信号：CloudSyncManager 每轮结束 bump，@Watch 全量重读展示态 */
-  @StorageLink(STORE_CLOUD_SYNC_REV) @Watch('onCloudSyncRevChanged') cloudSyncRev: number = 0;
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed
+  get themeOn(): string {
+    return this.theme.themeOn;
+  }
+  /** 云同步页刷新信号：CloudSyncManager 每轮结束 bump，@SyncMonitor 全量重读展示态 */
+  @Computed
+  get cloudSyncRev(): number {
+    return this.signals.cloudSyncRev;
+  }
 
   /** el2/cloud 探针结果：false = 系统同步开关未开 → 渲染引导态 */
-  @State cloudReady: boolean = false;
+  @Local cloudReady: boolean = false;
   /** 最近一轮失败信息（空串 = 无异常）：状态卡标题与错误行依据 */
-  @State lastError: string = '';
+  @Local lastError: string = '';
   /** 上次读取云端的时刻（ms；0 = 从未读取过） */
-  @State lastReadAtMs: number = 0;
+  @Local lastReadAtMs: number = 0;
   /** 排队中 / 正在上传的文件数（系统会自己传，只能等） */
-  @State uploadPending: number = 0;
+  @Local uploadPending: number = 0;
   /** 上传失败的文件数（需要「重试」；与 pending 分开统计，否则失败时数字永远不降看不出原因） */
-  @State uploadFailed: number = 0;
+  @Local uploadFailed: number = 0;
   /** 系统已暂停的文件数（断网 / 低电 / 温控，条件恢复后自动继续） */
-  @State uploadStalled: number = 0;
+  @Local uploadStalled: number = 0;
   /** 「立即上传」进行中：文案改「上传中…」并拦重复点击 */
-  @State uploadBusy: boolean = false;
+  @Local uploadBusy: boolean = false;
   /** 上传按钮按压态（UI 铁律：必给按压态） */
-  @State uploadPressed: boolean = false;
+  @Local uploadPressed: boolean = false;
   /** 本机设备目录占用文案（formatBytes 结果） */
-  @State cloudSizeText: string = '—';
+  @Local cloudSizeText: string = '—';
   /** 云端设备目录数（已排除本机历史安装目录） */
-  @State deviceCount: number = 0;
+  @Local deviceCount: number = 0;
   /** 云端残留的本机历史安装目录数（重装产生，不计入设备数） */
-  @State legacyDirCount: number = 0;
+  @Local legacyDirCount: number = 0;
   /** 同步范围歌单数（不含 B 站收藏夹镜像） */
-  @State playlistCount: number = 0;
+  @Local playlistCount: number = 0;
   /** 本地被排除在同步范围外的收藏夹镜像数（0 歌单时用来解释「为什么是 0」） */
-  @State favMirrorCount: number = 0;
+  @Local favMirrorCount: number = 0;
   /** 其中订阅 UP 投稿歌单数 */
-  @State upCount: number = 0;
+  @Local upCount: number = 0;
   /** 同步范围曲目总数 */
-  @State trackCount: number = 0;
+  @Local trackCount: number = 0;
   /** 拾音会话月份数（13 个月保留窗内的分片数） */
-  @State sessionMonths: number = 0;
+  @Local sessionMonths: number = 0;
   /** 最近播放条数（7 天窗口内的条目数，同步范围之一） */
-  @State recentCount: number = 0;
+  @Local recentCount: number = 0;
   /** 自动读取开关（打开 App 时拉取云端最新数据） */
-  @State autoRead: boolean = true;
+  @Local autoRead: boolean = true;
   /** 危险行按压态（UI 铁律：必给按压态） */
-  @State resetPressed: boolean = false;
+  @Local resetPressed: boolean = false;
 
   /** 滚动控制器：bindToScrollable 绑给 HDS 标题栏，滚动模糊效果依赖此绑定 */
   private pageScroller: Scroller = new Scroller();
@@ -161,7 +184,7 @@ export struct CloudSyncPage {
   private resetBusy: boolean = false;
 
   /** 子页转场的横移量（相对页面自身宽度）：转场代理里按 push/pop 方向临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   private syncTopBlurProgress(): void {
     this.topBlurUpdater.setProgress(
@@ -181,7 +204,8 @@ export struct CloudSyncPage {
   }
 
   /** rev 变化（一轮结束 / 状态变化）：全量重读展示态 + 反馈本轮结果 */
-  private onCloudSyncRevChanged(): void {
+  @SyncMonitor('cloudSyncRev')
+  onCloudSyncRevChanged(m: IMonitor): void {
     this.refreshState();
     const report: CloudSyncRoundReport | null = consumeCloudRoundReport();
     if (report !== null) {
@@ -823,15 +847,25 @@ export struct CloudSyncPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
       List({ scroller: this.pageScroller }) {
         // 顶部空白占位条目（官方沉浸口径）：高度 = safeTop + 56（MINI 标题栏），
         // 静止位首个真实条目恰从栏底起排，滚动时从材质下方穿过。
-        ListItem() {
-          Row()
-            .width('100%')
-            .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+        if (!this.embedded) {
+          ListItem() {
+            Row()
+              .width('100%')
+              .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+          }
         }
 
         if (!this.cloudReady) {
@@ -974,7 +1008,7 @@ export struct CloudSyncPage {
       // 底部让位：列表末尾可滚动至手势区上方，不被遮挡
       .contentEndOffset(CONTENT_END_OFFSET + this.safeBottom)
       // 大屏适配：内容列收窄居中（与原设置页同口径走 TwoColumnLayout.contentMaxWidth）
-      .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+      .constraintSize({ maxWidth: this.embedded ? 10000 : TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
       // 自绘渐变模糊层驱动：逐帧更新 + 停止校准终态（渐变软边由 overlay 承担）
       .onDidScroll((xOffset: number, yOffset: number): void => {
         this.syncTopBlurProgress();
@@ -984,11 +1018,21 @@ export struct CloudSyncPage {
       })
 
       // 顶栏渐变模糊层：盖 List 内容之上（z 序低于 HDS titleBar），进度命令式驱动
-      TopGradientBlurOverlay({
-        barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
-        updater: this.topBlurUpdater
-      })
+      if (!this.embedded) {
+        TopGradientBlurOverlay({
+          barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
+          updater: this.topBlurUpdater
+        })
       }
+      }
+      .width('100%')
+      .height('100%')
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏：材质 / 滚动模糊 / 温控统一由 HdsTitleBarStyle 决策
     //（HDS 内置滚动效果关闭：渐变模糊由自绘 TopGradientBlurOverlay 承担，防双重模糊）

@@ -19,9 +19,9 @@
 import fs from '@ohos.file.fs';
 import http from '@ohos.net.http';
 import common from '@ohos.app.ability.common';
-import { cryptoFramework } from '@kit.CryptoArchitectureKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { util } from '@kit.ArkTS';
+import { worker, MessageEvents, ErrorEvent, util } from '@kit.ArkTS';
+import { AsrWorkerMessage } from './AsrWorkerProtocol';
 import {
   AsrModelFile,
   AsrModelSpec,
@@ -189,40 +189,47 @@ function bufferToUtf8(buf: ArrayBuffer): string {
   return decoder.decode(new Uint8Array(buf));
 }
 
-function hexOf(data: Uint8Array): string {
-  let out: string = '';
-  for (let i = 0; i < data.length; i++) {
-    const b: number = data[i];
-    out += (b < 16 ? '0' : '') + b.toString(16);
-  }
-  return out;
-}
+/**
+ * Worker 脚本路径（sha256 校验复用识别 Worker 脚本，独立实例）。
+ * ⚠️ 必须内联字面量，且 AsrRecognizeWorker.ets 已在 entry/build-profile.json5
+ * 的 sourceOption.workers 注册，否则运行时报 worker 文件路径无效。
+ */
+const SHA256_WORKER_SCRIPT: string = 'entry/ets/service/asr/AsrRecognizeWorker.ets';
 
 /**
- * 流式 SHA-256（不整文件读入内存）。
- * 用同步 API：下载完成后在调用方 async 上下文里跑，几百 MB 耗时约 1-2s，
- * 换来的收益是不用把整个 ONNX 文件塞进 ArkTS 堆。
+ * 文件 SHA-256（Worker 线程执行）。
+ * 228MB 默认模型同步哈希耗时 1-2s，此前在主线程循环 readSync 会冻结 UI 数秒；
+ * 挪进 Worker 后主线程只等结果；每次校验现拉实例、收到终态即 terminate，
+ * 不与识别实例共享状态（对齐 Pilink LocalAsrModelManager.sha256File）。
  */
-function sha256File(path: string): string {
-  const md: cryptoFramework.Md = cryptoFramework.createMd('SHA256');
-  const file: fs.File = fs.openSync(path, fs.OpenMode.READ_ONLY);
-  try {
-    const chunk: ArrayBuffer = new ArrayBuffer(1024 * 1024);
-    let offset: number = 0;
-    while (true) {
-      const n: number = fs.readSync(file.fd, chunk, { offset: offset, length: chunk.byteLength });
-      if (n <= 0) {
-        break;
-      }
-      const slice: Uint8Array = new Uint8Array(chunk, 0, n);
-      md.updateSync({ data: slice } as cryptoFramework.DataBlob);
-      offset += n;
-    }
-    const digest: cryptoFramework.DataBlob = md.digestSync();
-    return hexOf(digest.data);
-  } finally {
-    fs.closeSync(file);
-  }
+function sha256File(path: string): Promise<string> {
+  return new Promise<string>(
+    (resolve: (value: string) => void, reject: (reason: Error) => void): void => {
+      const w: worker.ThreadWorker = new worker.ThreadWorker(SHA256_WORKER_SCRIPT);
+      const finish = (action: () => void): void => {
+        try {
+          w.terminate();
+        } catch (e) {
+          // worker 已退出
+        }
+        action();
+      };
+      w.onmessage = (e: MessageEvents): void => {
+        const msg: AsrWorkerMessage = e.data as AsrWorkerMessage;
+        if (msg.type === 'sha256_result') {
+          finish((): void => resolve(msg.sha256 ?? ''));
+          return;
+        }
+        if (msg.type === 'sha256_error') {
+          finish((): void => reject(new Error(msg.message ?? '哈希失败')));
+        }
+      };
+      w.onerror = (err: ErrorEvent): void => {
+        finish((): void => reject(new Error(`哈希线程异常：${err.message}`)));
+      };
+      const post: AsrWorkerMessage = { type: 'sha256', sha256Path: path };
+      w.postMessage(post);
+    });
 }
 
 /** 取一个模型的安装状态（纯 stat + manifest 读，无网络） */
@@ -417,7 +424,7 @@ async function downloadOne(
       resumeFrom = st.size;
     } else if (st.size >= file.size) {
       // 可能上次下载完成但校验失败 → 先校验，通过就跳过下载
-      if (sha256File(partPath) === file.sha256) {
+      if (await sha256File(partPath) === file.sha256) {
         publish(modelId, file.name, file.size, file.size, 100, true, '');
         return DL_OK;
       }
@@ -676,7 +683,7 @@ async function downloadOne(
       publish(modelId, file.name, st.size, file.size, 0, false, `文件不完整（${file.name}），请重试`);
       return DL_FAIL;
     }
-    const actual: string = sha256File(partPath);
+    const actual: string = await sha256File(partPath);
     if (actual !== file.sha256) {
       // ⚠️ 必须删掉这份 .part：内容是坏的，留着下次会「续传」到同一个坏结果，
       // 用户永远停在「校验失败」。长度对得上说明坏在中间，无法靠续传修。

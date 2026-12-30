@@ -16,6 +16,11 @@
  *     失败梯度对齐播放恢复链：备用直链 → extractAudioFromVideo 重解析
  *     （refresh 绕过 sourceCache，否则 30 分钟缓存期内会拿到同一条失败直链）
  *     → 重解析结果的备用直链。
+ *   · 断点续传：中断的下载保留 `{safeName}.{qualityId}.part` 半截文件，
+ *     重试（备用直链 / 重解析直链）/ 下次重听同档位时带 Range 从断点继续，
+ *     CDN 中途断流（2300056）不整首重来。半截文件名带音质档位 id：
+ *     同 trackId 换档位自然落到另一个 .part，绝不跨内容拼接；
+ *     .part 后缀不进索引、不会被当成缓存命中。
  *   · 流量门控跟随「仅 WiFi 下载」（wifiOnlyDownload）：开着且当前是蜂窝时
  *     出队即放弃（不打扰用户，下次听完自然会再触发）。
  *   · 魔数校验照抄 DownloadManager（B 站 CDN 直链过期会回 HTTP 200 + HTML 错误页，
@@ -55,7 +60,7 @@ interface ListenCacheJob {
   qualityId: number;
 }
 
-/** LRU 淘汰用的文件年龄项（key = 去掉扩展名的文件名，即索引键） */
+/** LRU 淘汰用的文件年龄项（key = 去掉扩展名的文件名，即索引键；.part 半截文件为 ''，不入索引） */
 interface ListenCacheFileAge {
   key: string;
   name: string;
@@ -262,10 +267,15 @@ async function cacheOne(job: ListenCacheJob): Promise<void> {
   }
   const ext: string = audioFileExt(track.audioQuality, track.audioMimeType);
   const destPath: string = `${cacheDir}/${safeName(track.id)}.${ext.length > 0 ? ext : 'm4a'}`;
+  // 半截文件名带音质档位 id：同 cid 同档位的直链（刚播的那条 / 备用 / 重解析）内容一致，
+  // 续传安全；换档位重听落到另一个 .part，从头下 —— 绝不把两段不同内容的字节拼在一起
+  // （那种文件「能播但内容是错的」，比多下一次难查得多）。
+  const partPath: string = `${cacheDir}/${safeName(track.id)}.${job.qualityId}.part`;
+  let rePartPath: string = '';
   let storedPath: string = '';
   let ok: boolean = false;
   if (job.audioUrl.length > 0) {
-    ok = await downloadTo(job.audioUrl, destPath);
+    ok = await downloadTo(job.audioUrl, destPath, partPath);
     if (ok) {
       storedPath = destPath;
     }
@@ -275,7 +285,7 @@ async function cacheOne(job: ListenCacheJob): Promise<void> {
   // 换一条通常就好，比重解析省一次 playurl 请求。
   const backups: string[] = track.audioBackupUrls ?? [];
   for (let i = 0; !ok && i < backups.length && i < 3; i++) {
-    ok = await downloadTo(backups[i], destPath);
+    ok = await downloadTo(backups[i], destPath, partPath);
     if (ok) {
       storedPath = destPath;
     }
@@ -291,11 +301,14 @@ async function cacheOne(job: ListenCacheJob): Promise<void> {
       }, job.qualityId, true);
       const reExt: string = audioFileExt(source.audioQuality, source.audioMimeType);
       const rePath: string = `${cacheDir}/${safeName(track.id)}.${reExt.length > 0 ? reExt : 'm4a'}`;
-      ok = await downloadTo(source.audioUrl, rePath);
+      // 重解析实际拿到的档位与播放档一致时沿用同一份半截文件续传；
+      // 被降级到别的档位则换新 .part，不跨内容续
+      rePartPath = `${cacheDir}/${safeName(track.id)}.${source.audioQuality}.part`;
+      ok = await downloadTo(source.audioUrl, rePath, rePartPath);
       // ③ 新直链仍失败（playurl 正常但 CDN 节点持续 503）：再试它的备用直链
       const reBackups: string[] = source.audioBackupUrls;
       for (let i = 0; !ok && i < reBackups.length && i < 3; i++) {
-        ok = await downloadTo(reBackups[i], rePath);
+        ok = await downloadTo(reBackups[i], rePath, rePartPath);
       }
       if (ok) {
         storedPath = rePath;
@@ -314,6 +327,19 @@ async function cacheOne(job: ListenCacheJob): Promise<void> {
     listenIndex.set(fileName.substring(0, keyEnd), storedPath);
   }
   console.info(`listen cache stored: ${track.id} -> ${storedPath}`);
+  // 顺手清可能残留的另一档位半截文件（本次用的那份已随成功 rename 转正，unlink 落空无害）
+  try {
+    await fs.unlink(partPath);
+  } catch (e) {
+    // 已不存在
+  }
+  if (rePartPath.length > 0 && rePartPath !== partPath) {
+    try {
+      await fs.unlink(rePartPath);
+    } catch (e) {
+      // 已不存在
+    }
+  }
   await pruneIfNeeded();
 }
 
@@ -322,8 +348,10 @@ async function cacheOne(job: ListenCacheJob): Promise<void> {
  * B 站音频 CDN 直链过期 / 被限流时会回 **HTTP 200 + HTML/JSON 错误页**，
  * 不校验就会把错误页缓存下来，表现为「重播没声音」。
  * 四类魔数：fMP4(ftyp) / 裸 FLAC(fLaC) / ID3v2 MP3 / 帧同步裸 MP3。
+ *
+ * 导出给 AsrAudioFetcher 复用：AI 转写在线取流同样要防「200 + 错误页」。
  */
-async function isValidAudioFile(path: string): Promise<boolean> {
+export async function isValidAudioFile(path: string): Promise<boolean> {
   let probe: fs.File | null = null;
   try {
     const stat: fs.Stat = await fs.stat(path);
@@ -360,13 +388,43 @@ async function isValidAudioFile(path: string): Promise<boolean> {
 }
 
 /**
- * 流式下载一首到目标路径（requestInStream 三铁律简版，见 DownloadManager.downloadFile）：
+ * 从 `Content-Range: bytes 1024-2047/4096` 里取出区间起始字节。
+ * 照抄 DownloadManager.contentRangeStart（该函数未导出，两处各自维护，改动需同步）：
+ * 解析不出来（响应头没有该字段 / 服务端忽略 Range 回 200 全量 / 返回别的区间）
+ * 一律返回 -1，调用方据此判「这次不能续传，得从头写」。这个「宁可重下、也不拼错」
+ * 的方向是刻意的：续传写错位置会产出一个**能播但内容是错的**的文件，比多下一遍难查得多。
+ */
+function contentRangeStart(value: string): number {
+  const tag: number = value.indexOf('bytes ');
+  if (tag < 0) {
+    return -1;
+  }
+  const from: number = tag + 6;
+  const dash: number = value.indexOf('-', from);
+  if (dash <= from) {
+    return -1;
+  }
+  const n: number = Number(value.substring(from, dash));
+  return Number.isFinite(n) ? n : -1;
+}
+
+/**
+ * 流式下载一首到目标路径（requestInStream 三铁律 + 断点续传，见 DownloadManager.downloadFile）：
  *  1. requestInStream 的 Promise 只代表响应头已到，必须轮询等 dataEnd；
  *  2. 事件回调里绝不抛异常（跑在事件分发路径上，没人接得住）；
  *  3. 关文件 / 销毁请求前先等写链落定。
- * 听后缓存无需断点续传 / 暂停：失败一律删半截文件返回 false（下次听完自然重试）。
+ * 断点续传：半截文件存于 partPath（`{safeName}.{qualityId}.part`，调用方按内容指纹命名），
+ * CDN 中途断流（2300056）不再整首重来 —— 每次尝试先看半截文件，够大就带
+ * `Range: bytes=<长度>-` 请求剩余部分；只有服务端回 206 且 Content-Range 起点与
+ * 文件长度**完全一致**才按续传走，否则清空重下（安全方向降级，最坏白下一次）。
+ * 失败分级（对齐 DownloadManager.downloadFile 的 catch）：
+ *  · 断流 / 停滞 —— 落盘字节全部来自已通过 200/206 校验的响应，**保留** .part，
+ *    上层换备用直链重试 / 下次重听时从断点续传；
+ *  · HTTP 状态码不对 / 写块失败 —— 本次正文（错误页 / 空洞）可能已污染 .part，
+ *    回滚到续传起点保住此前验证过的前缀，没有起点就整个删掉；
+ *  · 魔数校验失败 —— 内容不可信，删干净。
  */
-async function downloadTo(url: string, destPath: string): Promise<boolean> {
+async function downloadTo(url: string, destPath: string, partPath: string): Promise<boolean> {
   const request: http.HttpRequest = http.createHttp();
   let fd: number = -1;
   let dataEnded: boolean = false;
@@ -374,20 +432,72 @@ async function downloadTo(url: string, destPath: string): Promise<boolean> {
   let writeOffset: number = 0;
   let writeChain: Promise<void> = Promise.resolve();
   let writeFailed: boolean = false;
+  /**
+   * 续传起点（字节）：只信任半截文件的真实长度。小于最小有效体积的残留视为
+   * 垃圾（错误页残骸），当作 0 从头下。
+   */
+  let resumeFrom: number = 0;
+  /** 服务端是否认可这次 Range 请求（响应头 Content-Range 起点 == resumeFrom） */
+  let resumeOk: boolean = false;
+  /** headersReceive 可能触发多次（100-continue / 重定向），续传判定只做一次 */
+  let resumeDecided: boolean = false;
+  /** 首个数据块是否已处理过（「清空重下」的动作只做一次） */
+  let writeReady: boolean = false;
   try {
-    const file: fs.File = await fs.open(destPath,
-      fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE | fs.OpenMode.TRUNC);
+    const pre: fs.Stat = await fs.stat(partPath);
+    if (pre.size > MIN_VALID_AUDIO_BYTES) {
+      resumeFrom = pre.size;
+    }
+  } catch (e) {
+    // 不存在 = 全新下载
+  }
+  try {
+    // 不以 TRUNC 打开是为了能续传；「不续传」时再显式清空，
+    // 防 APPEND 语义下旧垃圾拼在新数据前面
+    const file: fs.File = await fs.open(partPath, fs.OpenMode.READ_WRITE | fs.OpenMode.CREATE);
     fd = file.fd;
+    if (resumeFrom === 0) {
+      await fs.truncate(fd, 0);
+    }
   } catch (e) {
     console.error(`listen cache open dest failed: ${e instanceof Error ? e.message : JSON.stringify(e)}`);
     request.destroy();
     return false;
   }
+  writeOffset = resumeFrom;
+  request.on('headersReceive', (header: Object): void => {
+    try {
+      const h: Record<string, Object> = header as Record<string, Object>;
+      // 续传判定：只有服务端明确回了 `Content-Range: bytes <resumeFrom>-…`（206）
+      // 才认这次是真正的断点续传（HTTP 语义保证响应头早于响应体，
+      // 所以在这里定下来，dataReceive 首个数据块就能直接用）。
+      if (resumeFrom > 0 && !resumeDecided) {
+        resumeDecided = true;
+        let rawCr: Object | undefined = h['content-range'];
+        if (rawCr === undefined) {
+          rawCr = h['Content-Range'];
+        }
+        const crText: string = rawCr !== undefined && rawCr !== null ? String(rawCr) : '';
+        resumeOk = contentRangeStart(crText) === resumeFrom;
+      }
+    } catch (e) {
+      console.error(`listen cache parse headers failed: ${JSON.stringify(e)}`);
+    }
+  });
   request.on('dataReceive', (data: ArrayBuffer): void => {
     try {
       lastActivityAt = Date.now();
       if (fd < 0) {
         return;
+      }
+      if (!writeReady) {
+        writeReady = true;
+        if (resumeFrom > 0 && !resumeOk) {
+          // 服务端不认 Range（回 200 全量）：把断点前的旧字节清掉再从头写。
+          // 截断进写链排队，保证先于后续所有数据写入执行。
+          writeOffset = 0;
+          writeChain = writeChain.then((): Promise<void> => fs.truncate(fd, 0));
+        }
       }
       // 显式 offset + 异步写：主线程只记账、不落盘（同 DownloadManager）
       const offset: number = writeOffset;
@@ -416,6 +526,11 @@ async function downloadTo(url: string, destPath: string): Promise<boolean> {
     if (baseCookie.length > 0) {
       header['Cookie'] = baseCookie;
     }
+    // 断点续传：只请求还没有的那一段。服务端若支持就回 206 + Content-Range，
+    // 不支持则回 200 全量（由 dataReceive 里的判定负责清空重写）。
+    if (resumeFrom > 0) {
+      header['Range'] = `bytes=${resumeFrom}-`;
+    }
     const code: number = await request.requestInStream(url, {
       method: http.RequestMethod.GET,
       header: header,
@@ -437,27 +552,62 @@ async function downloadTo(url: string, destPath: string): Promise<boolean> {
     if (writeFailed) {
       throw new Error('listen cache write chunk failed');
     }
-    if (!await isValidAudioFile(destPath)) {
+    if (!await isValidAudioFile(partPath)) {
       throw new Error('listen cache file is not valid audio');
     }
+    // 下载完成且魔数通过：关句柄 → 半截文件转正（rename 原子替换，.part 从此不参与续传）
+    try {
+      await fs.close(fd);
+    } catch (e) {
+      // POSIX 下 rename 不要求先关，关失败不拦转正
+    }
+    fd = -1;
+    await fs.rename(partPath, destPath);
     return true;
   } catch (e) {
-    console.error(`listen cache download failed: ${e instanceof Error ? e.message : JSON.stringify(e)}`);
+    const errMessage: string = e instanceof Error ? e.message : JSON.stringify(e);
+    console.error(`listen cache download failed: ${errMessage}`);
+    // 写链上可能还有在途数据块 —— 必须等链落定再动文件（回滚 / 删除），否则与写入竞争
     try {
       await writeChain;
     } catch (e1) {
       // 链内失败已记 writeFailed，这里只保证时序
     }
-    try {
-      await fs.unlink(destPath);
-    } catch (e2) {
-      // 文件可能尚未创建
+    const badStatus: boolean = errMessage.indexOf('listen cache HTTP') === 0;
+    const writeError: boolean = errMessage === 'listen cache write chunk failed';
+    const discardAll: boolean = errMessage === 'listen cache file is not valid audio';
+    if (badStatus || writeError || discardAll) {
+      if (fd >= 0) {
+        try {
+          await fs.close(fd);
+        } catch (e2) {
+          // fd 可能已无效
+        }
+        fd = -1;
+      }
+      try {
+        if (resumeFrom > 0 && !discardAll) {
+          // 回滚到续传起点，保住此前验证过的前缀；本次错误正文全部丢弃
+          const rollback: fs.File = await fs.open(partPath, fs.OpenMode.READ_WRITE);
+          try {
+            await fs.truncate(rollback.fd, resumeFrom);
+          } finally {
+            await fs.close(rollback.fd);
+          }
+        } else {
+          await fs.unlink(partPath);
+        }
+      } catch (e3) {
+        // 文件可能尚未创建
+      }
     }
+    // 其余（断流 2300056 / 停滞）：保留 .part 供下次 Range 续传
     return false;
   } finally {
     // 顺序不能变：摘监听 → 等写链 → 关文件 → 销毁请求（反序是 native 崩溃路径）
     try {
       request.off('dataReceive');
+      request.off('headersReceive');
       request.off('dataEnd');
     } catch (e) {
       console.error(`listen cache detach events failed: ${JSON.stringify(e)}`);
@@ -482,7 +632,7 @@ async function downloadTo(url: string, destPath: string): Promise<boolean> {
   }
 }
 
-/** 超容量时按 mtime 淘汰最旧的（只在写入后异步执行，不阻塞任何路径） */
+/** 超容量时按 mtime 淘汰最旧的（只在写入后异步执行，不阻塞任何路径）；.part 半截文件价值最低、优先清 */
 async function pruneIfNeeded(): Promise<void> {
   if (cacheDir.length === 0) {
     return;
@@ -494,28 +644,45 @@ async function pruneIfNeeded(): Promise<void> {
     return;
   }
   const files: ListenCacheFileAge[] = [];
+  const parts: ListenCacheFileAge[] = [];
   let total: number = 0;
   for (let i = 0; i < names.length; i++) {
     const name: string = names[i];
-    if (!isAudioFileName(name)) {
+    const isPart: boolean = name.endsWith('.part');
+    if (!isPart && !isAudioFileName(name)) {
       continue;
     }
     try {
       const st: fs.Stat = await fs.stat(`${cacheDir}/${name}`);
       const dot: number = name.lastIndexOf('.');
-      files.push({
-        key: dot > 0 ? name.substring(0, dot) : name,
+      const item: ListenCacheFileAge = {
+        key: isPart ? '' : (dot > 0 ? name.substring(0, dot) : name),
         name: name,
         mtime: st.mtime,
         size: st.size
-      });
+      };
       total += st.size;
+      if (isPart) {
+        parts.push(item);
+      } else {
+        files.push(item);
+      }
     } catch (e) {
       // 单个读不到跳过
     }
   }
   if (total <= LISTEN_CACHE_MAX_BYTES) {
     return;
+  }
+  // .part（下载失败的半截残骸）最先清：不占正式缓存的淘汰名额
+  for (let i = 0; i < parts.length && total > LISTEN_CACHE_EVICT_TARGET; i++) {
+    try {
+      await fs.unlink(`${cacheDir}/${parts[i].name}`);
+      total -= parts[i].size;
+      console.info(`listen cache evicted part: ${parts[i].name}`);
+    } catch (e) {
+      // 单个删不掉不影响其余淘汰
+    }
   }
   files.sort((a: ListenCacheFileAge, b: ListenCacheFileAge): number => a.mtime - b.mtime);
   for (let i = 0; i < files.length && total > LISTEN_CACHE_EVICT_TARGET; i++) {
@@ -586,7 +753,7 @@ export async function listListenCacheEntries(): Promise<ListenCacheEntry[]> {
   return out;
 }
 
-/** 缓存区总占用（字节，设置页展示用；异步 stat 循环，文件数百级不阻塞主线程） */
+/** 缓存区总占用（含 .part 半截文件；字节，设置页展示用；异步 stat 循环，文件数百级不阻塞主线程） */
 export async function listenCacheUsage(): Promise<number> {
   if (cacheDir.length === 0) {
     return 0;
@@ -599,7 +766,7 @@ export async function listenCacheUsage(): Promise<number> {
   }
   let total: number = 0;
   for (let i = 0; i < names.length; i++) {
-    if (!isAudioFileName(names[i])) {
+    if (!isAudioFileName(names[i]) && !names[i].endsWith('.part')) {
       continue;
     }
     try {
@@ -613,7 +780,7 @@ export async function listenCacheUsage(): Promise<number> {
 }
 
 /**
- * 清空全部听后缓存（设置页「清理听后缓存」用）。
+ * 清空全部听后缓存（设置页「清理听后缓存」用）。连同 `.part` 半截文件一起清。
  * @returns 删除的文件个数
  */
 export async function clearListenCache(): Promise<number> {
@@ -628,7 +795,7 @@ export async function clearListenCache(): Promise<number> {
   }
   let removed: number = 0;
   for (let i = 0; i < names.length; i++) {
-    if (!isAudioFileName(names[i])) {
+    if (!isAudioFileName(names[i]) && !names[i].endsWith('.part')) {
       continue;
     }
     try {

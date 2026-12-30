@@ -71,12 +71,12 @@ export class TopBlurProgressUpdater extends AttributeUpdater<ColumnAttribute> {
  * barHeightVp 传根栏整栏高（状态栏 + 标题行 + 页签行）；本层高度 =
  * barHeightVp + TITLE_FADE_TAIL_VP（尾部渐隐区）。
  */
-@Component
+@ComponentV2
 export struct TopGradientBlurOverlay {
   /** 根栏整栏高（vp）：栏区不透明模糊、栏底起渐隐到透明 */
-  @Prop barHeightVp: number = 0;
+  @Param barHeightVp: number = 0;
   /** 命令式进度更新器（页面持有并经滚动回调驱动） */
-  updater: TopBlurProgressUpdater = new TopBlurProgressUpdater();
+  @Param updater: TopBlurProgressUpdater = new TopBlurProgressUpdater();
 
   build() {
     Column() {

@@ -25,13 +25,9 @@
 import { bundleManager } from '@kit.AbilityKit';
 import { BusinessError, deviceInfo } from '@kit.BasicServicesKit';
 import {
-  CONTENT_END_OFFSET,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY
+  CONTENT_END_OFFSET
 } from '../common/Constants';
 import { showAppToast } from '../components/AppToast';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { TwoColumnLayout } from '../common/utils/TwoColumnList';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { NAV_TRANSITION_MS } from '../common/constants/InteractionConstants';
@@ -43,6 +39,8 @@ import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { BarNarrowShell } from '../components/BarNarrowShell';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
 
 /** 图标格预览尺寸（vp）：一行三列的紧凑口径，比列表行 48vp 略大保证辨识度 */
 const ICON_CELL_SIZE: number = 56;
@@ -69,22 +67,41 @@ class AppIconOption {
   }
 }
 
-@Component
+@ComponentV2
 export struct AppIconSettingsPage {
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
   /** 状态栏高度（vp）：HDS 标题栏 avoidLayoutSafeArea 后栏顶 = safeTop，内容让位量要含它 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：内容末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 当前横竖屏（Index 常驻注册写入）：内容列 840 口径取值用 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /** 品牌色（选中态对勾颜色）：EntryAbility 发布、外观页选色重发布 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /** 当前启用的备用图标名（'' = 默认）。先按默认占位，aboutToAppear 查询系统真值回显 */
-  @State selectedName: string = '';
+  @Local selectedName: string = '';
   /** 切换请求进行中（防连点） */
-  @State switching: boolean = false;
+  @Local switching: boolean = false;
   /**
    * API 守卫（非状态、只判定一次）：setAlternateIcon / getAlternateIcons 均
    * 26.0.0 起步，compatibleSdkVersion 6.1.0(23) 设备上两接口不存在 → 整页降级。
@@ -102,7 +119,7 @@ export struct AppIconSettingsPage {
   }
 
   /** 子页转场的横移量（相对页面自身宽度）：转场代理里按 push/pop 方向临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   /**
    * 16 个选项：默认（'' 恢复）+ 15 套预设设计。key 与 AppScope/app.json5
@@ -366,15 +383,25 @@ export struct AppIconSettingsPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
       List({ scroller: this.pageScroller }) {
         // 顶部空白占位条目（官方沉浸口径）：高度 = safeTop + 56（MINI 标题栏），
         // 静止位首个真实条目恰从栏底起排，滚动时从材质下方穿过。
-        ListItem() {
-          Row()
-            .width('100%')
-            .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+        if (!this.embedded) {
+          ListItem() {
+            Row()
+              .width('100%')
+              .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+          }
         }
 
         if (!this.supported) {
@@ -420,7 +447,7 @@ export struct AppIconSettingsPage {
       // 底部让位：列表末尾可滚动至手势区上方，不被遮挡
       .contentEndOffset(CONTENT_END_OFFSET + this.safeBottom)
       // 大屏适配：内容列收窄居中（走 TwoColumnLayout.contentMaxWidth）
-      .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+      .constraintSize({ maxWidth: this.embedded ? 10000 : TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
       // 自绘渐变模糊层驱动：逐帧更新 + 停止校准终态（渐变软边由 overlay 承担）
       .onDidScroll((xOffset: number, yOffset: number): void => {
         this.syncTopBlurProgress();
@@ -430,11 +457,21 @@ export struct AppIconSettingsPage {
       })
 
       // 顶栏渐变模糊层：盖 List 内容之上（z 序低于 HDS titleBar），进度命令式驱动
-      TopGradientBlurOverlay({
-        barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
-        updater: this.topBlurUpdater
-      })
+      if (!this.embedded) {
+        TopGradientBlurOverlay({
+          barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
+          updater: this.topBlurUpdater
+        })
       }
+      }
+      .width('100%')
+      .height('100%')
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏：材质 / 滚动模糊 / 温控统一由 HdsTitleBarStyle 决策
     //（HDS 内置滚动效果关闭：渐变模糊由自绘 TopGradientBlurOverlay 承担，防双重模糊）

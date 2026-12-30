@@ -37,17 +37,11 @@ import { PlayerInfoComponent } from '../components/player/PlayerInfoComponent';
 import { ColorConversion } from '../common/utils/ColorConversion';
 import { common } from '@kit.AbilityKit';
 import {
-  STORE_PLAYER_OPEN,
-  STORE_PLAYER_CLOSE_ANIM,
   STORE_PLAYER_TRANSITIONING,
   STORE_PLAYER_SLIDE_OFFSET,
   STORE_PLAYER_SLIDE_ALPHA,
   STORE_PLAYER_SLIDE_CLOSE_REQUEST,
-  STORE_PLAYER_DRAG_ACTIVE,
-  STORE_WINDOW_WIDTH_VP,
-  STORE_WINDOW_HEIGHT_VP,
-  STORE_FOLD_EXPANDED,
-  STORE_DEVICE_FOLDABLE
+  STORE_PLAYER_DRAG_ACTIVE
 } from '../common/Constants';
 import {
   SLIDE_DISMISS_THRESHOLD_VP,
@@ -57,36 +51,73 @@ import {
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { DeviceForm, resolveForm } from '../common/utils/DeviceForm';
 import { PLAYER_CLOSE_STYLE_MORPH_SWIPE } from '../model/MusicModels';
+import { LayoutState } from '../common/state/LayoutState';
+import { PlayerOverlayState } from '../common/state/PlayerOverlayState';
 
-@Component
+@ComponentV2
 export struct PlayerPage {
+  layout: LayoutState = LayoutState.instance();
+  playerOverlay: PlayerOverlayState = PlayerOverlayState.instance();
   /** 播放页展开态：手势挂载条件之一 */
-  @StorageProp(STORE_PLAYER_OPEN) playerOpen: boolean = false;
+  @Computed
+  get playerOpen(): boolean {
+    return this.playerOverlay.playerOpen;
+  }
   /** 收起动画风格：仅 morph_swipe 挂下拉手势（slide 已有全入口下滑、morph 纯按键） */
-  @StorageProp(STORE_PLAYER_CLOSE_ANIM) closeAnimStyle: string = '';
+  @Computed
+  get closeAnimStyle(): string {
+    return this.playerOverlay.playerCloseAnim;
+  }
   /** 主动画/回弹进行中：手势与主动画互斥（回弹中再拉会与 250ms 补间打架） */
-  @StorageProp(STORE_PLAYER_TRANSITIONING) transitioning: boolean = false;
+  @Computed
+  get transitioning(): boolean {
+    return this.playerOverlay.playerTransitioning;
+  }
   /** 当前断点：手势挂载判定用（sm 直板机） */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = 'sm';
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /**
    * 折叠屏展开态 + 横竖屏：下拉手势覆盖阔折叠展开竖屏（isWideFoldFull 同口径
    * 双份实现 —— 播放页该形态走直板机 Swiper 版式，交互随之对齐；判定源已
    * 收敛到 common/utils/DeviceForm.resolveForm，见
    * PlayerInfoComponent.isWideFoldFull，改判定口径时两处同步）。
    */
-  @StorageProp(STORE_FOLD_EXPANDED) isFoldFull: boolean = false;
+  @Computed
+  get isFoldFull(): boolean {
+    return this.layout.foldExpanded;
+  }
   /** 折叠屏设备标志（FormFactorHolder 写入）：resolveForm 折叠态输入的派生键之一 */
-  @StorageProp(STORE_DEVICE_FOLDABLE) deviceFoldable: boolean = false;
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get deviceFoldable(): boolean {
+    return this.layout.deviceFoldable;
+  }
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /** 整页位移（vp）：手势逐帧写 + Index.slideOutClose 终态动画写，根节点 translate 绑定 */
-  @StorageProp(STORE_PLAYER_SLIDE_OFFSET) slideOffset: number = 0;
+  @Computed
+  get slideOffset(): number {
+    return this.playerOverlay.playerSlideOffsetY;
+  }
   /** 整页透明度：跟手渐隐（SLIDE_DIM_MAX 封顶）/ 终态归零，根节点 opacity 绑定 */
-  @StorageProp(STORE_PLAYER_SLIDE_ALPHA) slideAlpha: number = 1;
+  @Computed
+  get slideAlpha(): number {
+    return this.playerOverlay.playerSlideAlpha;
+  }
   /** 窗口内容区宽 / 高（vp）：阔折叠展开判定（宽高比门控，同口径见 dragDismissEnabled） */
-  @StorageProp(STORE_WINDOW_WIDTH_VP) windowWidthVp: number = 0;
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
+  @Computed
+  get windowWidthVp(): number {
+    return this.layout.windowWidthVp;
+  }
+  @Computed
+  get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
   /** 本次手势会话是否有效挂载（onActionBegin 判定，End/Cancel 消费；构建函数不能读方法外的可变量） */
-  @State dragSessionActive: boolean = false;
+  @Local dragSessionActive: boolean = false;
 
   aboutToDisappear(): void {
     // 状态栏内容色复原为黑图标：沉浸页里按背景明暗切换过，首页是浅色背景。

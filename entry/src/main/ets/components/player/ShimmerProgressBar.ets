@@ -11,7 +11,7 @@
  *   · 呼吸光晕 —— 滑块后方光晕节点 opacity 0.35↔0.95 无限往返
  *     （Alternate，半周期 1s 正弦近似），滑块本体投影固定 0.4 透明度主题色；
  *   · 拖拽增厚 —— 按下轨道 4→8vp + 滑块放大 1.3，松手回弹（animateTo）。
- * 播放态 play/pause（@Watch STORE_IS_PLAYING）：暂停取消无限动画回静态；
+ * 播放态 play/pause（@Monitor STORE_IS_PLAYING）：暂停取消无限动画回静态；
  * 属性动画随节点销毁，aboutToDisappear 无需清理。
  *
  * 性能：流光只动 translate、光晕只动 opacity（合成器属性）；厚度/缩放只在
@@ -22,7 +22,8 @@
 
 import { StyleConstants } from '../../common/constants/StyleConstants';
 import { DECORATIVE_ANIM_FRAME_RATE } from '../../common/constants/InteractionConstants';
-import { STORE_IS_PLAYING, STORE_THEME_PRIMARY } from '../../common/Constants';
+import { ThemeState } from '../../common/state/ThemeState';
+import { PlayerState } from '../../common/state/PlayerState';
 import { ProgressMath, PROGRESS_MARK_WIDTH_VP, PROGRESS_MARK_HEIGHT_VP, PROGRESS_MARK_COLOR } from './ProgressMath';
 
 /** 命中区高度（vp）：视觉轨道居中，上下留手指余量 */
@@ -48,38 +49,47 @@ const SHIMMER_GLOW_MAX: number = 0.95;
 /** 增厚/回弹动画时长（ms） */
 const SHIMMER_THICKEN_MS: number = 160;
 
-@Component
+@ComponentV2
 export struct ShimmerProgressBar {
   /** 显示进度（秒）：父组件按拖拽态合成（dragging ? dragValue : sliderValue） */
-  @Prop value: number = 0;
+  @Param value: number = 0;
   /** 生效总时长（秒）：<=0 时进度按 0 处理、触摸不上报 */
-  @Prop max: number = 0;
+  @Param max: number = 0;
   /** 章节分段起点集（秒，不含 0）：空数组 = 无分段，不渲染刻度 */
-  @Prop marks: number[] = [];
+  @Param marks: number[] = [];
   /**
    * 拖拽起止/移动回调（秒）：父组件持有交互状态并决定是否 seek。
    * ⚠️ 不能叫 onDragStart/onDragMove/onDragEnd —— 与 CustomComponent 内置
    * 拖拽事件方法同名，编译器按基类签名校验直接报类型不兼容。
    */
-  onSeekStart: () => void = (): void => {};
-  onSeekMove: (sec: number) => void = (_sec: number): void => {};
-  onSeekEnd: (sec: number) => void = (_sec: number): void => {};
+  @Param onSeekStart: () => void = (): void => {};
+  @Param onSeekMove: (sec: number) => void = (_sec: number): void => {};
+  @Param onSeekEnd: (sec: number) => void = (_sec: number): void => {};
 
-  @StorageLink(STORE_IS_PLAYING) @Watch('onPlayingChanged') isPlay: boolean = false;
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  theme: ThemeState = ThemeState.instance();
+  player: PlayerState = PlayerState.instance();
+  @Computed
+  get isPlay(): boolean {
+    return this.player.isPlaying;
+  }
+
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
 
   /** 实测轨道宽度（vp）：手势换算和流光扫动范围的数据源 */
-  @State trackWidth: number = 0;
+  @Local trackWidth: number = 0;
   /** 组件内拖拽态：只驱动视觉反馈（增厚/藏流光），交互真值在父组件 */
-  @State dragging: boolean = false;
+  @Local dragging: boolean = false;
   /** 轨道当前厚度（vp）：拖拽起止各 animateTo 一次 */
-  @State trackThickness: number = SHIMMER_TRACK_THICK;
+  @Local trackThickness: number = SHIMMER_TRACK_THICK;
   /** 滑块拖拽放大系数 */
-  @State thumbScale: number = 1;
+  @Local thumbScale: number = 1;
   /** 流光带当前位移（vp）：播放中由无限属性动画驱动（-带宽 ↔ 轨宽+带宽） */
-  @State bandX: number = -SHIMMER_BAND_VP;
+  @Local bandX: number = -SHIMMER_BAND_VP;
   /** 光晕呼吸透明度：播放中 0.35↔0.95 无限往返（Alternate 属性动画） */
-  @State glowBreath: number = SHIMMER_GLOW_MIN;
+  @Local glowBreath: number = SHIMMER_GLOW_MIN;
 
   /** Area 尺寸（Length）→ vp 数值；资源型（理论上不会出现）按 0 兜底 */
   private toVp(v: Length): number {
@@ -140,7 +150,8 @@ export struct ShimmerProgressBar {
   }
 
   /** 播放态变化：流光续扫/回卷、光晕续呼吸/回静态 */
-  onPlayingChanged(_propName: string): void {
+  @Monitor('isPlay')
+  onPlayingChanged(mon: IMonitor): void {
     if (this.isPlay) {
       this.startSweep();
       this.startBreathe();

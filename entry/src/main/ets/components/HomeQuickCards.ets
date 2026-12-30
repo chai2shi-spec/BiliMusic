@@ -41,7 +41,7 @@ import { HOME_PLAYLIST_CARDS_MAX } from '../service/HomeCardStore';
 import { toThumbUrl } from '../utils/TextUtil';
 import { NAV_H_PADDING } from '../utils/NavTitleStyle';
 import { PRESS_SCALE, PRESS_ANIM_MS } from '../common/constants/InteractionConstants';
-import { STORE_THEME_DEEP, STORE_THEME_PRIMARY } from '../common/Constants';
+import { ThemeState } from '../common/state/ThemeState';
 
 /** 单卡宽（vp）：两卡半可见暗示可横滑 */
 const QUICK_CARD_WIDTH_VP: number = 156;
@@ -84,31 +84,30 @@ interface QuickCardView extends QuickCardContentView {
   onOpen: () => void;
 }
 
-@Component
+@ComponentV2
 export struct HomeQuickCards {
   /** 最近播放全量（最近在前，7 天窗口已过滤）；空 = 占位形态（仍可点进最近播放页） */
-  @Prop recentTracks: Track[] = [];
+  @Param recentTracks: Track[] = [];
   /** 已加入首页的歌单卡（加入顺序即显示顺序；已删歌单由宿主 refresh 过滤） */
-  @Prop cardPlaylists: Playlist[] = [];
+  @Param cardPlaylists: Playlist[] = [];
   /** UP 订阅投稿数缓存（upMid → archiveCount，0 = 未知）：宿主 HomePage 读
-   * UpSpaceCache 后下发；订阅卡副题「N 个投稿」的 N 优先取它，未知回退曲目数 */
-  @Prop upArchiveCounts: Map<string, number> = new Map();
+    * UpSpaceCache 后下发；订阅卡副题「N 个投稿」的 N 优先取它，未知回退曲目数 */
+  @Param upArchiveCounts: Map<string, number> = new Map();
   /** 「+」卡点击：宿主弹选择器（本组件纯展示，对话框由 HomePage 持有） */
-  onAddClick: () => void = (): void => {};
+  @Param onAddClick: () => void = (): void => {};
   /** 歌单卡长按菜单「移出首页」：宿主执行移出并提示（最近播放卡不挂菜单） */
-  onRemoveCard: (p: Playlist) => void = (_p: Playlist): void => {};
+  @Param onRemoveCard: (p: Playlist) => void = (_p: Playlist): void => {};
   /** 歌单卡长按菜单「更换歌单」：宿主弹更换选择器（原位替换语义） */
-  onReplaceCard: (p: Playlist) => void = (_p: Playlist): void => {};
-  /** 主题色深 / 主：空封面渐变占位跟随切色刷新 */
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Param onReplaceCard: (p: Playlist) => void = (_p: Playlist): void => {};
+  /** 主题色深 / 主（V2 域类订阅，StoreSync 镜像 AppStorage）：空封面渐变占位跟随切色刷新 */
+  theme: ThemeState = ThemeState.instance();
   /** 按压中的卡 key（'recent' 或歌单 id）：单指同一时刻只按一卡，一个变量驱动任意卡缩放 */
-  @State pressedKey: string = '';
+  @Local pressedKey: string = '';
   /**
    * 歌单卡长按菜单在架的卡 id（'' = 无）：显式 LongPressGesture 置位驱动
    * bindMenu(isShow) 弹菜单，onDisappear 复位（见 PlaylistCard 注释）。
    */
-  @State contextMenuId: string = '';
+  @Local contextMenuId: string = '';
   private player: MusicPlayer = MusicPlayer.getInstance();
 
   /** 按压状态回写（歌单页 / 搜索页同款）：Down 记录、Up/Cancel 只清自己 */
@@ -133,7 +132,7 @@ export struct HomeQuickCards {
     .height('100%')
     .linearGradient({
       angle: 135,
-      colors: [[this.themeDeep, 0.0], [this.themePrimary, 1.0]]
+      colors: [[this.theme.themeDeep, 0.0], [this.theme.themePrimary, 1.0]]
     })
     .justifyContent(FlexAlign.Center)
   }
@@ -220,8 +219,15 @@ export struct HomeQuickCards {
       y: this.pressedKey === p.id ? PRESS_SCALE : 1
     })
     .animation({ duration: PRESS_ANIM_MS, curve: Curve.EaseOut })
+    .hoverEffect(HoverEffect.Highlight)
     .onTouch((event: TouchEvent): void => {
       this.setPressed(event.type, p.id);
+    })
+    .onMouse((event?: MouseEvent): void => {
+      if (event !== undefined && event.button === MouseButton.Right && event.action === MouseAction.Press) {
+        event.stopPropagation();
+        this.contextMenuId = p.id;
+      }
     })
     .onClick((): void => {
       // 长按已弹菜单的这次松手 click 吞掉（菜单开期间点卡也不再跳转，等菜单关闭）
@@ -364,6 +370,7 @@ export struct HomeQuickCards {
       y: this.pressedKey === v.key ? PRESS_SCALE : 1
     })
     .animation({ duration: PRESS_ANIM_MS, curve: Curve.EaseOut })
+    .hoverEffect(HoverEffect.Highlight)
     .onTouch((event: TouchEvent): void => {
       this.setPressed(event.type, v.key);
     })
@@ -378,17 +385,17 @@ export struct HomeQuickCards {
     Column({ space: 8 }) {
       SymbolGlyph($r('sys.symbol.plus'))
         .fontSize(32)
-        .fontColor([this.themePrimary])
+        .fontColor([this.theme.themePrimary])
       Text('添加')
         .fontSize(13)
-        .fontColor(this.themePrimary)
+        .fontColor(this.theme.themePrimary)
     }
     .width(QUICK_CARD_WIDTH_VP)
     .height(QUICK_CARD_HEIGHT_VP)
     .borderRadius(QUICK_CARD_RADIUS_VP)
     .clip(true)
     .backgroundColor('rgba(128, 128, 128, 0.10)')
-    .border({ width: 1.5, style: BorderStyle.Dashed, color: this.themePrimary })
+    .border({ width: 1.5, style: BorderStyle.Dashed, color: this.theme.themePrimary })
     .justifyContent(FlexAlign.Center)
     .alignItems(HorizontalAlign.Center)
     .scale({
@@ -396,6 +403,7 @@ export struct HomeQuickCards {
       y: this.pressedKey === 'add' ? PRESS_SCALE : 1
     })
     .animation({ duration: PRESS_ANIM_MS, curve: Curve.EaseOut })
+    .hoverEffect(HoverEffect.Highlight)
     .onTouch((event: TouchEvent): void => {
       this.setPressed(event.type, 'add');
     })

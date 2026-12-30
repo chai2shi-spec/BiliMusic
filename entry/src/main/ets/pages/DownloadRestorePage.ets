@@ -17,11 +17,9 @@ import { SearchResultItem } from '../model/MusicModels';
 import {
   DownloadRestoreManager,
   RestorePhase,
-  RestoreState,
-  emptyRestoreState
+  RestoreState
 } from '../service/DownloadRestoreManager';
 import { RestoreCategory, RestoreItem } from '../service/DownloadRestoreScanner';
-import { STORE_RESTORE_STATE, STORE_SAFE_BOTTOM, STORE_SAFE_TOP, STORE_THEME_PRIMARY } from '../common/Constants';
 import { showAppInfoDialog, showConfirm } from '../components/AppAlertDialog';
 import { showAppToast } from '../components/AppToast';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
@@ -31,6 +29,9 @@ import { BarNarrowShell } from '../components/BarNarrowShell';
 import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { NavStackHolder } from '../service/NavStackHolder';
 import { HdsNavDestination } from '@kit.UIDesignKit';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { DownloadsState } from '../common/state/DownloadsState';
 
 /** 字节数 → 简写（清单里只需要量级，避免再拉一个格式化模块） */
 function sizeText(bytes: number): string {
@@ -43,21 +44,36 @@ function sizeText(bytes: number): string {
   return `${bytes} B`;
 }
 
-@Component
+@ComponentV2
 export struct DownloadRestorePage {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  downloads: DownloadsState = DownloadsState.instance();
   /** 单例广播的扫描快照 */
-  @StorageLink(STORE_RESTORE_STATE) @Watch('onRestoreStateChanged') restoreState: RestoreState = emptyRestoreState();
-  @StorageProp(STORE_SAFE_TOP) safeTop: number = 0;
-  @StorageProp(STORE_SAFE_BOTTOM) safeBottom: number = 0;
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get restoreState(): RestoreState {
+    return this.downloads.downloadRestoreState;
+  }
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
 
   /** 手动指定覆盖层：当前条目 id / 输入 BV / 候选列表 */
-  @State manualItemId: string = '';
-  @State manualBvid: string = '';
-  @State manualCandidates: SearchResultItem[] = [];
+  @Local manualItemId: string = '';
+  @Local manualBvid: string = '';
+  @Local manualCandidates: SearchResultItem[] = [];
   /** 行按压反馈（@Builder 内读 this 状态，不通过参数传，避免按值传递不刷新） */
-  @State pressedId: string = '';
-  /** 结果弹窗只弹一次，避免 @Watch 重复触发 */
+  @Local pressedId: string = '';
+  /** 结果弹窗只弹一次，避免 @SyncMonitor 重复触发 */
   private reported: boolean = false;
 
   aboutToAppear(): void {
@@ -72,7 +88,8 @@ export struct DownloadRestorePage {
     }
   }
 
-  private onRestoreStateChanged(): void {
+  @SyncMonitor('restoreState')
+  onRestoreStateChanged(m: IMonitor): void {
     if (this.restoreState.phase === RestorePhase.REPORT && !this.reported) {
       this.reported = true;
       const s: RestoreState = this.restoreState;

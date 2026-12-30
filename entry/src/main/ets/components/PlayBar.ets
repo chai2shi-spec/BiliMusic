@@ -11,7 +11,7 @@
  *     · Disc —— 唱片圆盘**永不重挂载**：静止封面（不旋转）、
  *       geometryTransition 全程单节点、位置恒为行首（padding 8 后）——
  *       任何收起/展开动画期间唱片零位移零跳动。尺寸 discSizeVp 由
- *       onMiniBarAnimPhaseChanged / onExpandedChanged 两个 @Watch 用 animateTo
+ *       onMiniBarAnimPhaseChanged / onExpandedChanged 两个 @SyncMonitor 用 animateTo
  *       过渡（垂直两层收起/展开 28↔40 平滑跟随槽位高度）。
  *     · Body —— 歌名/歌手 + 播放/暂停键，在隔离 Stack 里按 bodyVisible() 挂载/卸载，
  *       根节点挂 TransitionEffect.OPACITY（CONTENT_FADE_MS=400，EaseInOut）——
@@ -44,13 +44,13 @@
  *   · 展开态 / 宽屏 / 水平融合 → COVER_SIZE(40)；
  *   · 垂直两层 + 收起 → MINI_DISC_COLLAPSED_VERTICAL(28)（收起行更矮，40 会被裁）。
  *   ⚠️ 别用根节点 onAreaChange 实测槽位高来自适应 —— 真机上垂直两层下展开
- *   迷你栏会直接消失：HDS 托管的内容里「由布局回调回写 @State」，状态写入
+ *   迷你栏会直接消失：HDS 托管的内容里「由布局回调回写 @Local 状态」，状态写入
  *   落在 HDS 自己的形变动画过程中，内容会中途重建、槽位挂掉。
  *   恒驻唱片架构下更不能挂 —— 唱片是唯一恒驻节点，重建即转场断裂。
  *   ⚠️ 常量也不能取太大：enableMiniBarClip 默认 true，超出槽位的部分会被硬裁。
  *
  * 封面不旋转（用户指定）：迷你唱片与播放页大封面一并静止，不做转盘动效
- * （createAnimator 无限循环 + onFrame 回写 rotateAngle 会带来每帧 @State 重建开销）。
+ * （createAnimator 无限循环 + onFrame 回写 rotateAngle 会带来每帧状态重建开销）。
  *
  * 播放进度指示（主题色）：
  *   · 圆环 —— 水平融合收起态：与圆盘同尺寸的兄弟节点叠在封面边缘（描边画在
@@ -64,7 +64,7 @@
  *   播放期间零重渲染。duration<=0（加载中 / 未解析）不渲染，切歌瞬间随清零
  *   短暂隐藏属预期。
  *
- * 状态复用（不新建数据）：@StorageLink / @StorageProp 绑既有播放状态
+ * 状态复用（不新建数据）：@Computed 镜像既有播放状态
  *   STORE_QUEUE / STORE_CURRENT_TRACK / STORE_IS_PLAYING；播放控制直调
  *   MusicPlayer 单例 prev / togglePlay / next，「播完自动下一首」留在播放内核。
  *
@@ -77,11 +77,7 @@ import { MusicPlayer } from '../player/MusicPlayer';
 import { toThumbUrl } from '../utils/TextUtil';
 import { CoverImage } from './CoverImage';
 import {
-  STORE_CURRENT_TRACK,
-  STORE_IS_PLAYING,
-  STORE_QUEUE,
   STORE_PLAYER_TRANSITIONING,
-  STORE_PLAYER_OPEN,
   STORE_PLAYER_OVERLAY_MOUNTED,
   STORE_PLAYER_GT_OFF,
   STORE_PLAYER_CLOSE_ANIM,
@@ -89,18 +85,17 @@ import {
   STORE_PLAYER_SLIDE_OFFSET,
   STORE_PLAYER_SLIDE_ALPHA,
   STORE_WINDOW_HEIGHT_VP,
-  STORE_MINI_BAR_EXPANDED,
-  STORE_MINI_BAR_ANIM_PHASE,
   MINI_BAR_ANIM_IDLE,
   MINI_BAR_ANIM_TO_EXPAND,
   MINI_BAR_ANIM_TO_COLLAPSE,
-  STORE_BAR_LAYOUT,
-  STORE_MINI_BAR_PROGRESS,
   GEOMETRY_ID_PLAYER_DISC,
   GEOMETRY_ID_PLAYER_SURFACE,
   PLAYER_SURFACE_RADIUS_START_VP
 } from '../common/Constants';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { LayoutState } from '../common/state/LayoutState';
+import { PlayerOverlayState } from '../common/state/PlayerOverlayState';
+import { PlayerState } from '../common/state/PlayerState';
 import { PlayBarRingProgress, PlayBarLineProgress, CONTENT_FADE_MS } from './PlayBarProgress';
 
 /**
@@ -114,7 +109,7 @@ const COVER_SIZE: number = 40;
  *
  * ⚠️ 为什么是常量、而不是按槽位实测自适应：HDS 不暴露 miniBar 高度（`barWidth`/
  * `barHeight` 是整条页签栏的），唯一能「自适应」的办法是在内容里挂 `onAreaChange`
- * 回写 @State —— 真机上垂直两层下展开迷你栏会直接消失。**别用测量换自适应**：
+ * 回写 @Local 状态 —— 真机上垂直两层下展开迷你栏会直接消失。**别用测量换自适应**：
  * 宁可尺寸是估的，也不能让 HDS 的槽位挂载失败。
  * 取 28：明显小于展开态 40（收起行确实更矮），又不至于小到突兀；真机观感偏差直接改这里。
  */
@@ -130,21 +125,36 @@ const CTRL_SPACING: number = 8;
  */
 const MINI_BAR_DISC_ANIM_MS: number = 300;
 
-@Component
+@ComponentV2
 export struct PlayBar {
+  playerState: PlayerState = PlayerState.instance();
+  playerOverlay: PlayerOverlayState = PlayerOverlayState.instance();
+  layout: LayoutState = LayoutState.instance();
   /** 播放队列（歌单列表）：为空时内容不渲染 */
-  @StorageLink(STORE_QUEUE) queue: Track[] = [];
+  @Computed
+  get queue(): Track[] {
+    return this.playerState.queue;
+  }
   /** 在播曲目（currentSong）：封面 / 歌名 / 歌手的数据源 */
-  @StorageLink(STORE_CURRENT_TRACK) currentTrack: Track | null = null;
-  /** 播放中标志（isPlaying）：切换播放 / 暂停图标 / 歌名跑马灯开关 */
-  @StorageLink(STORE_IS_PLAYING) isPlaying: boolean = false;
+  @Computed
+  get currentTrack(): Track | null {
+    return this.playerState.currentTrack;
+  }
+  /** 播放中标志（isPlaying）：切换播放 / 暂停图标 */
+  @Computed
+  get isPlaying(): boolean {
+    return this.playerState.isPlaying;
+  }
   /**
    * miniBar 展开 / 收起态（Index 的 onBarStyleChange 写入，这里只读；默认折叠）。
    * 空闲时决定 Body 挂载与否（bodyVisible 的兜底分支）；动画进行中不介入
-   * （相位驱动淡入淡出）。@Watch 兜底：onBarStyleChange 晚于动画结束翻转时
+   * （相位驱动淡入淡出）。@SyncMonitor 兜底：onBarStyleChange 晚于动画结束翻转时
    * （时序不保证），由这里把圆盘尺寸对齐到最终态。
    */
-  @StorageProp(STORE_MINI_BAR_EXPANDED) @Watch('onExpandedChanged') expanded: boolean = false;
+  @Computed
+  get expanded(): boolean {
+    return this.playerOverlay.miniBarExpanded;
+  }
   /**
    * miniBar 槽位几何动画相位（Index 的 onMiniBarAnimationStart/End 写入）：
    * HDS 收起/展开的槽位形变动画期间保持非 IDLE。作用（内容侧动画驱动的同步锚）：
@@ -152,8 +162,10 @@ export struct PlayBar {
    *     —— 内容过渡与 HDS 槽位形变同起止，不再依赖 clip 揭示、不再瞬切；
    *   · 垂直两层：圆盘尺寸（28↔40）按相位起止与槽位高度同步过渡（animateTo）。
    */
-  @StorageProp(STORE_MINI_BAR_ANIM_PHASE) @Watch('onMiniBarAnimPhaseChanged')
-  animPhase: number = MINI_BAR_ANIM_IDLE;
+  @Computed
+  get animPhase(): number {
+    return this.playerOverlay.miniBarAnimPhase;
+  }
   /**
    * 底部导航布局（设置页「外观 → 底部导航布局」的运行时镜像，与 Index.barFloatingStyle
    * 同源；取值 BAR_LAYOUT_HORIZONTAL / BAR_LAYOUT_VERTICAL，见 model/MusicModels）。
@@ -164,15 +176,20 @@ export struct PlayBar {
    *   · VERTICAL 垂直两层 —— 播放栏独占上面一整行，收起态仍是一整行宽度
    *     → 收起与展开**共用同一套内容**（Body 恒显，仅行高与 discSizeVp 过渡）。
    */
-  @StorageProp(STORE_BAR_LAYOUT) barLayout: string = BAR_LAYOUT_HORIZONTAL;
+  @Computed
+  get barLayout(): string {
+    return this.playerOverlay.barLayoutMode;
+  }
   /**
    * 当前断点：md/lg（HdsTabs 宽度 ≥600vp）下 HDS 强制展开迷你栏，
    * miniBarStyle / applyMiniBarStyle 全部失效（官方文档：仅宽度 <600vp 可设）。
    * 此时 Body 恒显（bodyVisible 对非 SM 恒 true）、点击直达播放页，
    * 收起分支天然走不到（无「点了没反应」死胡同）。
    */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string =
-    BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
 
   /**
    * 迷你栏进度指示开关（设置 → 外观「迷你栏进度条」，AppSettings.miniBarProgress
@@ -181,21 +198,30 @@ export struct PlayBar {
    * 进度数据订阅（STORE_PROGRESS 2Hz）不在本组件 —— 圆环 / 直线分别圈死在
    * PlayBarRingProgress / PlayBarLineProgress 子组件内，本组件播放期间零重渲染。
    */
-  @StorageProp(STORE_MINI_BAR_PROGRESS) miniBarProgress: boolean = true;
+  @Computed
+  get miniBarProgress(): boolean {
+    return this.playerOverlay.miniBarProgressShown;
+  }
 
   /**
    * 播放页展开态（Index overlay 挂载后由 PlayerInfoComponent 主动画写 true）：
    * true 期间迷你唱片摘除（大唱片端 geometryTransition 配对飞行，圆→圆 morph）、
    * 槽位保留恒定占位（外包 Stack 定宽高，Body 布局零跳动）。本字段只作挂载判定。
    */
-  @StorageProp(STORE_PLAYER_OPEN) playerOpen: boolean = false;
+  @Computed
+  get playerOpen(): boolean {
+    return this.playerOverlay.playerOpen;
+  }
 
   /**
    * geometryTransition 摘除开关（Index.slideOutClose 置位）：
    * true 时迷你唱片 / 透明锚点的 GT id 换空串（无转场）—— 下滑路径 playerOpen
    * 翻转不触发迷你唱片反向配对飞行（防封面斜飞回栏）。
    */
-  @StorageProp(STORE_PLAYER_GT_OFF) gtOff: boolean = false;
+  @Computed
+  get gtOff(): boolean {
+    return this.playerOverlay.playerGeometryOff;
+  }
 
   /**
    * 上滑展开进行中（openPlayer slide 分支预置）：
@@ -204,19 +230,22 @@ export struct PlayBar {
    * slideInTransition 的 onFinish 复位本标志时页面已全屏盖住栏，唱片同帧摘除
    * （其最后一次构建的 GT id 为空串 —— GT_OFF 期间构建，不与封面配对）。
    */
-  @StorageProp(STORE_PLAYER_SLIDE_IN) slideIn: boolean = false;
+  @Computed
+  get slideIn(): boolean {
+    return this.playerOverlay.playerSlideIn;
+  }
 
   /** 迷你播放/暂停键的点击回弹缩放 */
-  @State miniPlayScale: number = 1;
+  @Local miniPlayScale: number = 1;
   /**
    * 封面圆盘边长的运行时值（vp）：挂载时按 coverSize() 初始化，之后只在
    * 槽位动画起止（animPhase）与展开态翻转（expanded）时过渡 ——
    * 恒驻 Disc 用它渲染（垂直两层 28↔40 平滑跟随槽位高度）。
    */
-  @State discSizeVp: number = COVER_SIZE;
+  @Local discSizeVp: number = COVER_SIZE;
 
   /** 收起态点击请求重新展开（宿主回调 HdsTabsController.applyMiniBarStyle） */
-  onExpandRequest?: () => void = undefined;
+  @Param onExpandRequest?: () => void = undefined;
 
   /**
    * 独立挂载模式（二级页悬浮播放栏，SubPagePlayBar 内嵌用）：
@@ -225,7 +254,7 @@ export struct PlayBar {
    * 天然成立」不同，SM 手机宽度下 bodyVisible / onEntryTap 的收起分支本会走到，
    * 靠本标志强制整行。默认 false：首页胶囊 miniBar 槽位行为零变化。
    */
-  @Prop standalone: boolean = false;
+  @Param standalone: boolean = false;
 
   /** 播放内核单例：控制键只调它的现成方法，绝不另写播放器 */
   private player: MusicPlayer = MusicPlayer.getInstance();
@@ -237,6 +266,11 @@ export struct PlayBar {
     this.discSizeVp = this.coverSize();
   }
 
+  // 诊断日志（迷你栏 2Hz 闪烁排查）：与 appear 配对，确认销毁/重建周期
+  aboutToDisappear(): void {
+    console.info('[PlayBar] disappear');
+  }
+
   /**
    * 槽位动画起止（相位变化，内容侧动画的同步锚）：
    * 动画开始 → 垂直两层的圆盘尺寸（28↔40）与 HDS 槽位形变同步过渡；
@@ -244,7 +278,8 @@ export struct PlayBar {
    * （onBarStyleChange 相对动画起止的翻转时序不保证）。
    * 只有「垂直两层 + 手机宽度」的圆盘尺寸随槽位过渡；水平融合 / 宽屏两态恒 40。
    */
-  private onMiniBarAnimPhaseChanged(): void {
+  @SyncMonitor('animPhase')
+  onMiniBarAnimPhaseChanged(m: IMonitor): void {
     if (this.animPhase === MINI_BAR_ANIM_IDLE) {
       return;
     }
@@ -268,7 +303,8 @@ export struct PlayBar {
    * 空闲时把圆盘尺寸对齐到当前态 —— 兜住「onBarStyleChange 晚于动画结束翻转」
    * 与「无动画路径直接翻态」（断点切换等），值相同则不动。
    */
-  private onExpandedChanged(): void {
+  @SyncMonitor('expanded')
+  onExpandedChanged(m: IMonitor): void {
     if (this.animPhase !== MINI_BAR_ANIM_IDLE) {
       return;
     }
@@ -448,7 +484,7 @@ export struct PlayBar {
    *   · 静止封面（不旋转，仅渲染）；
    *   · geometryTransition 全程单节点（与播放页大圆盘同 id 配对，一镜到底）；
    *   · 位置恒为行首（外层 Row padding 8 后）—— 收起/展开动画期间零位移。
-   * 尺寸 = discSizeVp（运行时值，相位 / 展开态 @Watch 驱动 animateTo 过渡）。
+   * 尺寸 = discSizeVp（运行时值，相位 / 展开态 @SyncMonitor 驱动 animateTo 过渡）。
    * 缩略图按 128px 请求（迷你唱片展开态最大 ~64vp，3x 屏 ≈ 192px，128 档
    * 补齐旧 96px 的发虚缺口；且尺寸变化不换 url → 不重新下载）。
    * ⚠️ 这里**不能**挂 onAreaChange 之类的布局回调去改尺寸状态 —— 详见
@@ -483,21 +519,26 @@ export struct PlayBar {
   @Builder
   Body(): void {
     Row({ space: CTRL_SPACING }) {
-      // 歌名 / 歌手同规则：播放中超长文本跑马灯滚动（TextOverflow.Marquee），
-      // 暂停 / 未播放回省略号截断（Ellipsis 静态显示开头）。
+      // 歌名 / 歌手：超长一律省略号截断（Ellipsis 静态显示开头），完整标题
+      // 看播放页大标题。
+      // ⚠️ 禁止改回跑马灯（TextOverflow.MARQUEE）：跑马灯的逐帧内容动画会让
+      // 胶囊玻璃材质（IMMERSIVE + EXQUISITE 档动态光感）按内容变化节律重算，
+      // 真机实锤「光晕几秒一次不规律闪烁」（仅长标题滚动时复现，短标题不闪）。
+      // 官方《沉浸光感功耗优化》明确：沉浸材质区域内不应有持续变化的内容 /
+      // 动画。与「封面不旋转」同款取舍 —— 迷你栏内一律静态内容。
       Column() {
         Text(this.currentTrack !== null ? this.currentTrack.title : '')
           .fontSize(12)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('sys.color.font_primary'))
           .maxLines(1)
-          .textOverflow({ overflow: this.isPlaying ? TextOverflow.MARQUEE : TextOverflow.Ellipsis })
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
         Text(this.currentTrack !== null ? this.currentTrack.artist : '')
           .fontSize(10)
           .fontColor($r('sys.color.font_secondary'))
           .maxLines(1)
-          .textOverflow({ overflow: this.isPlaying ? TextOverflow.MARQUEE : TextOverflow.Ellipsis })
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
           .width('100%')
       }
       .alignItems(HorizontalAlign.Start)
@@ -601,7 +642,7 @@ export struct PlayBar {
         normal: { .opacity(1) }
       })
       // ⚠️ 这里**不要**挂 `onAreaChange` 实测槽位高来自适应圆盘尺寸：
-      // 在 HDS 托管的内容里由布局回调回写 @State，会让内容在 HDS 的形变动画中途重建，
+      // 在 HDS 托管的内容里由布局回调回写 @Local 状态，会让内容在 HDS 的形变动画中途重建，
       // 真机症状 = 垂直两层下展开迷你栏直接消失。圆盘尺寸用常量（见 coverSize）。
     }
   }

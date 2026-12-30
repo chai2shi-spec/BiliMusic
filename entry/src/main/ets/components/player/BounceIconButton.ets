@@ -7,22 +7,22 @@
  * buttonSize 只作为透明命中区（保证点按手感），不渲染任何可见底板。
  */
 
-@Component
+@ComponentV2
 export struct BounceIconButton {
-  /** SymbolGlyph 图标资源（@Prop：播放模式等图标会随父组件状态变化刷新） */
-  @Prop icon: Resource = $r('sys.symbol.play');
+  /** SymbolGlyph 图标资源（@Param：播放模式等图标会随父组件状态变化刷新） */
+  @Param icon: Resource = $r('sys.symbol.play');
   /** 图标字号（vp） */
-  iconSize: number = 24;
+  @Param iconSize: number = 24;
   /** 透明命中区直径（vp），不渲染底板 */
-  buttonSize: number = 44;
+  @Param buttonSize: number = 44;
   /** 点击回调（弹跳动效由本组件自理，回调只管业务） */
-  onTap?: () => void = undefined;
+  @Param onTap: (() => void) | undefined = undefined;
 
   /**
    * 官方弹跳触发器：数值变化一次播放一次。初值 -1 是官方推荐（防止首帧
    * 挂载误触发），每次点击 +1。
    */
-  @State bounceTrigger: number = -1;
+  @Local bounceTrigger: number = -1;
 
   build() {
     Column() {

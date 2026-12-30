@@ -156,6 +156,36 @@ export class SearchRouteParam {
 }
 
 /**
+ * 「搜索页·一镜到底」（路由名 Search）入参：首页两处搜索入口
+ * （首页列表顶部入口式搜索框 / 根标题栏右上搜索按钮）点击进入搜索页时
+ * 携带，SearchPage 的 customTransition 据此做「源组件矩形 → 全屏」展开
+ * morph（返回时反向收回）。
+ *
+ * 只带 srcId + 圆角，不带矩形快照：源组件（首页 NavBar 之下常驻）的
+ * 窗口矩形在转场 delegate 里经 getComponentUtils().getRectangleById
+ * 实时查询 —— 首页滚动 / 旋转后返回时自动对齐当前位置；查不到
+ * （未挂载 / 滚出视口）时回退普通横滑转场。
+ */
+export class SearchLongTakeParam {
+  /** 展开源组件 id：'home_search_entry'（首页搜索框）/ 'home_title_search_btn'（标题栏搜索按钮） */
+  srcId: string;
+  /** 展起源组件圆角（vp）：morph 起始 borderRadius 与其一致（搜索框 22 / 圆形按钮 20） */
+  radiusVp: number;
+  /**
+   * 展开锚定模式：true = 顶边锚定（搜索框入口，华为音乐式容器变换 ——
+   * 页面不透明、顶边对齐源框、从框处向下展开，源框被实色页面原位「替换」）；
+   * false = 中心锚定 + 渐显（标题栏圆形按钮入口，自按钮矩形中心向四周展开）。
+   */
+  anchorTop: boolean;
+
+  constructor(srcId: string, radiusVp: number, anchorTop: boolean) {
+    this.srcId = srcId;
+    this.radiusVp = radiusVp;
+    this.anchorTop = anchorTop;
+  }
+}
+
+/**
  * 「网易云歌单预览」（路由名 NeteasePlaylist）入参。
  *
  * playlistId 为网易云歌单定位符（必填，空 = 页面进失败态）；
@@ -260,6 +290,18 @@ export class NavRouteParamReader {
     if (Array.isArray(params) && params.length > 0) {
       const first: ESObject = params[0];
       if (first instanceof SearchRouteParam && first.keyword.trim().length > 0) {
+        return first;
+      }
+    }
+    return null;
+  }
+
+  /** 取 Search 一镜到底入参；栈上没有 / 类型不符 / 空 srcId 返回 null（按普通横滑兜底） */
+  static readLongTakeParam(stack: NavPathStack): SearchLongTakeParam | null {
+    const params: ESObject = stack.getParamByName('Search');
+    if (Array.isArray(params) && params.length > 0) {
+      const first: ESObject = params[0];
+      if (first instanceof SearchLongTakeParam && first.srcId.length > 0) {
         return first;
       }
     }

@@ -6,8 +6,9 @@
  *   （方案A：下载入口从列表第一行移上标题行；「定位 / 选择 / 导入 / 同步 /
  *   排序」收进 ⋮ 菜单）；多选态 = [全选][完成][⋮]，标题行左侧由
  *   Index 渲染「已选 N」。
- * - 状态：@StorageProp 订阅 PlaylistsPage 推到 AppStorage 的镜像键
- *   （STORE_PL_BAR_*，唯一写入口 PlaylistsPage.syncBarState / refresh）。
+ * - 状态：经域类单例订阅 PlaylistsPage 推到 AppStorage 的镜像键
+ *   （STORE_PL_BAR_*，唯一写入口 PlaylistsPage.syncBarState / refresh，
+ *   StoreSync 分发到 PlaylistsBarState）。
  * - 动作：经 TabScrollerHolder 静态回调转交页面私有方法（页面注册）；
  *   导入 / 同步是纯路由跳转，组件内直接 NavStackHolder.push。
  * - ⚠️ ⋮ 菜单必须用 bindMenu **isShow 态驱动重载**（API 11）：宿主 Button
@@ -20,47 +21,97 @@ import { TabScrollerHolder } from '../service/TabScrollerHolder';
 import { NavStackHolder } from '../service/NavStackHolder';
 import { Track } from '../model/MusicModels';
 import { BUTTON_RADIUS_VP } from '../common/constants/InteractionConstants';
-import { ButtonMaterialModifier, makeButtonMaterialModifier } from '../utils/HeaderBarMaterial';
-import { DownloadsIconButton } from './DownloadsIconButton';
 import {
-  STORE_PL_BAR_SELECTING,
-  STORE_PL_BAR_CAN_SELECT,
-  STORE_PL_BAR_ALL_SELECTED,
-  STORE_PL_BAR_SELECTED_COUNT,
-  STORE_CURRENT_TRACK,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_ON,
-  STORE_THEME_SURFACE
+  ButtonMaterialModifier,
+  makeButtonMaterialModifier
+} from '../utils/HeaderBarMaterial';
+import { DownloadsIconButton } from './DownloadsIconButton';
+import { PlaylistsBarState } from '../common/state/PlaylistsBarState';
+import { PlayerState } from '../common/state/PlayerState';
+import { ThemeState } from '../common/state/ThemeState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
+import {
+  STORE_ACTIVE_TAB,
+  STORE_LITE_MODE,
+  STORE_SHOW_SETTINGS_TAB,
+  STORE_TAB_SWITCH_REQUEST,
+  STORE_TAB_SWITCH_TARGET
 } from '../common/Constants';
+import { AppPreferences } from '../preferences/AppPreferences';
+import { AppSettings } from '../model/MusicModels';
 
 /** 多选动作组淡入淡出时长 */
 const PL_SELECT_FADE_MS: number = 250;
+/** 设置页签的逻辑下标（与 Index 的 TAB_SETTINGS 同值） */
+const TAB_INDEX_SETTINGS: number = 3;
 
 /**
  * 标题行右侧按钮组（Index.tabTitleRow 歌单页分支槽入）。
  * 常规模式：[↓ 下载角标钮][+ 新建（品牌实底）][⋮ 菜单]；
  * 多选模式：[全选][完成][⋮ 删除/合并菜单]（左侧标题由 Index 显示「已选 N」）。
  */
-@Component
+@ComponentV2
 export struct PlTitleActions {
-  @StorageProp(STORE_PL_BAR_SELECTING) selecting: boolean = false;
+  plBar: PlaylistsBarState = PlaylistsBarState.instance();
+  player: PlayerState = PlayerState.instance();
+  theme: ThemeState = ThemeState.instance();
+  uiSettings: UiSettingsState = UiSettingsState.instance();
+
+  /** 精简模式状态（菜单文案 + 「设置」出口先退出精简） */
+  @Computed
+  get liteMode(): boolean {
+    return this.uiSettings.liteModeOn;
+  }
+
+  @Computed
+  get selecting(): boolean {
+    return this.plBar.plBarSelecting;
+  }
   /** 歌单数 ≥2 才有可合并对象，「选择歌单」菜单项才渲染（镜像派生，页面 syncBarState 推送） */
-  @StorageProp(STORE_PL_BAR_CAN_SELECT) canSelect: boolean = false;
+  @Computed
+  get canSelect(): boolean {
+    return this.plBar.plBarCanSelect;
+  }
   /** 全选态：多选「全选 / 取消全选」文案切换（页面 syncBarState 推送） */
-  @StorageProp(STORE_PL_BAR_ALL_SELECTED) allSelected: boolean = false;
+  @Computed
+  get allSelected(): boolean {
+    return this.plBar.plBarAllSelected;
+  }
   /** 已选数量：多选 ⋮ 菜单「删除 / 合并」置灰门控（页面 syncBarState 推送） */
-  @StorageProp(STORE_PL_BAR_SELECTED_COUNT) selectedCount: number = 0;
+  @Computed
+  get selectedCount(): number {
+    return this.plBar.plBarSelectedCount;
+  }
   /** 在播曲目（空 = 没在播）：「定位当前播放」菜单项置灰门控 */
-  @StorageProp(STORE_CURRENT_TRACK) currentTrack: Track | null = null;
+  @Computed
+  get currentTrack(): Track | null {
+    return this.player.currentTrack;
+  }
   /** 主题色运行时值：图标 / 实底 / 浅底跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+
+  @Computed
+  get themeOn(): string {
+    return this.theme.themeOn;
+  }
+
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+  /** 当前是否唱片架视图（页面 syncBarState 推送 STORE_PL_BAR_SHELF）：菜单文案与切换目标据此 */
+  @Computed
+  get shelf(): boolean {
+    return this.plBar.plBarShelf;
+  }
   private buttonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
   /** 常规态 ⋮ 菜单开关（isShow 态驱动 bindMenu；onDisappear 复位，见文件头注释） */
-  @State moreMenuOpen: boolean = false;
+  @Local moreMenuOpen: boolean = false;
   /** 多选态 ⋮ 菜单开关（与常规态互斥渲染，各自独立状态防串台） */
-  @State selectMenuOpen: boolean = false;
+  @Local selectMenuOpen: boolean = false;
 
   /**
    * 常规态 ⋮ 菜单项：散落功能收一处（方案A §6.1）。
@@ -69,6 +120,14 @@ export struct PlTitleActions {
    */
   private normalMenuItems(): MenuElement[] {
     const items: MenuElement[] = [];
+    items.push({
+      value: this.shelf ? '切换到列表' : '切换到唱片架',
+      action: (): void => {
+        // 先收起菜单再切视图：切视图会刷新 shelf 计算属性，菜单 isShow 仍为 true 会二次弹出
+        this.moreMenuOpen = false;
+        TabScrollerHolder.plSetShelfView(!this.shelf);
+      }
+    });
     if (this.canSelect) {
       items.push({
         value: '选择歌单',
@@ -109,7 +168,53 @@ export struct PlTitleActions {
         NavStackHolder.push('CloudSync', undefined);
       }
     });
+    items.push({
+      value: this.liteMode ? '退出精简模式' : '开启精简模式',
+      action: (): void => {
+        this.moreMenuOpen = false;
+        TabScrollerHolder.plToggleLiteMode();
+      }
+    });
+    items.push({
+      value: '设置',
+      action: (): void => {
+        this.openSettings();
+      }
+    });
     return items;
+  }
+
+  /** 进入设置页签：可见时发切页签请求；被隐藏时先恢复页签（同 Index.restoreSettingsTab） */
+  private openSettings(): void {
+    this.moreMenuOpen = false;
+    // 精简模式隐藏全部底部页签：进设置前先退出精简模式并确保设置页签可见，
+    // 由 Index 的页签重锚按 activeTab=设置 落页，避免二次切 tab 竞态。
+    if (this.liteMode) {
+      AppPreferences.updateSettings((s: AppSettings): void => {
+        s.liteMode = false;
+      });
+      AppStorage.setOrCreate(STORE_LITE_MODE, false);
+      if (!(AppStorage.get<boolean>(STORE_SHOW_SETTINGS_TAB) ?? true)) {
+        AppPreferences.updateSettings((s: AppSettings): void => {
+          s.showSettingsTab = true;
+        });
+        AppStorage.setOrCreate(STORE_SHOW_SETTINGS_TAB, true);
+      }
+      AppStorage.setOrCreate(STORE_ACTIVE_TAB, TAB_INDEX_SETTINGS);
+      return;
+    }
+    const showSettings: boolean = AppStorage.get<boolean>(STORE_SHOW_SETTINGS_TAB) ?? true;
+    if (!showSettings) {
+      AppStorage.setOrCreate(STORE_ACTIVE_TAB, TAB_INDEX_SETTINGS);
+      AppPreferences.updateSettings((s: AppSettings): void => {
+        s.showSettingsTab = true;
+      });
+      AppStorage.setOrCreate(STORE_SHOW_SETTINGS_TAB, true);
+      return;
+    }
+    AppStorage.setOrCreate(STORE_TAB_SWITCH_TARGET, TAB_INDEX_SETTINGS);
+    const seq: number = (AppStorage.get<number>(STORE_TAB_SWITCH_REQUEST) ?? 0) + 1;
+    AppStorage.setOrCreate(STORE_TAB_SWITCH_REQUEST, seq);
   }
 
   /**
@@ -190,25 +295,28 @@ export struct PlTitleActions {
       .transition(TransitionEffect.OPACITY
         .animation({ duration: PL_SELECT_FADE_MS, curve: Curve.EaseInOut }))
     } else {
-      // ── 常规态：[↓ 下载角标钮][+ 新建][⋮ 菜单] ──
+      // ── 常规态：列表 [↓ 下载角标钮][+ 新建][⋮ 菜单]；唱片架仅 [⋮] ──
+      // （唱片架：新建走架子末尾虚线槽，下载卡片在架下信息区，顶栏不再放这两枚）
       Row({ space: 8 }) {
-        DownloadsIconButton()
-        // 「+」新建：唯一品牌实底主 CTA（36×36 与其余图标钮同几何）
-        Button() {
-          SymbolGlyph($r('sys.symbol.plus'))
-            .fontSize(18)
-            .fontColor([this.themeOn])
+        if (!this.shelf) {
+          DownloadsIconButton()
+          // 「+」新建：唯一品牌实底主 CTA（36×36 与其余图标钮同几何）
+          Button() {
+            SymbolGlyph($r('sys.symbol.plus'))
+              .fontSize(18)
+              .fontColor([this.themeOn])
+          }
+          .type(ButtonType.Normal)
+          .width(36)
+          .height(36)
+          .borderRadius(10)
+          .backgroundColor(this.themePrimary)
+          .attributeModifier(this.buttonMaterial)
+          .accessibilityText('新建歌单')
+          .onClick((): void => {
+            TabScrollerHolder.plOpenCreate();
+          })
         }
-        .type(ButtonType.Normal)
-        .width(36)
-        .height(36)
-        .borderRadius(10)
-        .backgroundColor(this.themePrimary)
-        .attributeModifier(this.buttonMaterial)
-        .accessibilityText('新建歌单')
-        .onClick((): void => {
-          TabScrollerHolder.plOpenCreate();
-        })
         Button() {
           SymbolGlyph($r('sys.symbol.more'))
             .fontSize(18)

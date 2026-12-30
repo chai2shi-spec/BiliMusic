@@ -17,9 +17,9 @@
  */
 
 import { MusicPlayer } from '../../player/MusicPlayer';
-import { BreakpointConstants } from '../../common/constants/BreakpointConstants';
 import { BreakpointType } from '../../common/utils/BreakpointSystem';
-import { STORE_SLEEP_TIMER_END } from '../../common/Constants';
+import { LayoutState } from '../../common/state/LayoutState';
+import { PlayerState } from '../../common/state/PlayerState';
 import { SLEEP_OPTIONS, formatSleepMinutes, formatRemain } from '../../utils/SettingsShared';
 import { PRESS_ANIM_MS, PRESS_SCALE } from '../../common/constants/InteractionConstants';
 
@@ -30,16 +30,26 @@ const FUNC_BUTTON_SIZE: BreakpointType<number> = new BreakpointType<number>({ sm
 const COUNTDOWN_FONT_SIZE: BreakpointType<number> = new BreakpointType<number>({ sm: 14, md: 14, lg: 15 });
 const COUNTDOWN_MIN_FONT_SIZE: BreakpointType<number> = new BreakpointType<number>({ sm: 9, md: 9, lg: 10 });
 
-@Component
+@ComponentV2
 export struct SleepTimerChip {
+  layout: LayoutState = LayoutState.instance();
+  player: PlayerState = PlayerState.instance();
   /** 当前断点（Index 常驻注册写入）：图标 / 文字片尺寸取值用 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+
   /** 定时到点时间戳（ms，MusicPlayer.setSleepTimer 写入；0 = 未开启） */
-  @StorageLink(STORE_SLEEP_TIMER_END) @Watch('onEndChanged') sleepTimerEnd: number = 0;
+  @Computed
+  get sleepTimerEnd(): number {
+    return this.player.sleepTimerEnd;
+  }
+
   /** 倒计时文案（空串 = 未开启态，显示图标）；每秒由 ticker 重算，重渲染圈死在本组件 */
-  @State remainText: string = '';
+  @Local remainText: string = '';
   /** 按压反馈缩放（onTouch 驱动，不消费事件，与 bindMenu 共存） */
-  @State pressScale: number = 1;
+  @Local pressScale: number = 1;
   /** 倒计时 1s 轮询句柄（-1 = 未启动；aboutToDisappear / 未开启态必清） */
   private ticker: number = -1;
 
@@ -52,7 +62,8 @@ export struct SleepTimerChip {
   }
 
   /** 数据源变化（设置 / 取消 / 到点清零）：现算一次 + 按需起停 ticker */
-  private onEndChanged(): void {
+  @Monitor('sleepTimerEnd')
+  onEndChanged(mon: IMonitor): void {
     this.refresh();
   }
 

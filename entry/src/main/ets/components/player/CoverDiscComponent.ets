@@ -22,75 +22,91 @@ import {
   PLAYER_COVER_STYLE_SQUARE
 } from '../../model/MusicModels';
 import { toThumbUrl } from '../../utils/TextUtil';
-import {
-  GEOMETRY_ID_PLAYER_DISC,
-  STORE_CURRENT_TRACK,
-  STORE_PLAYER_OPEN,
-  STORE_PLAYER_COVER_STYLE,
-  STORE_PLAYER_GT_OFF,
-  STORE_PLAYER_SLIDE_OUT,
-  STORE_PLAYER_SLIDE_IN
-} from '../../common/Constants';
+import { GEOMETRY_ID_PLAYER_DISC } from '../../common/Constants';
+import { PlayerState } from '../../common/state/PlayerState';
+import { PlayerOverlayState } from '../../common/state/PlayerOverlayState';
 
 /** discSize 未指定（0）时的钳制哨兵：远大于任何真实列宽，等效不钳制 */
 const DISC_CAP_UNLIMITED: number = 100000;
 
-@Component
+@ComponentV2
 export struct CoverDiscComponent {
-  @StorageLink(STORE_CURRENT_TRACK) @Watch('onTrackChanged') currentTrack: Track | null = null;
+  player: PlayerState = PlayerState.instance();
+  overlayState: PlayerOverlayState = PlayerOverlayState.instance();
+  @Computed
+  get currentTrack(): Track | null {
+    return this.player.currentTrack;
+  }
   /**
    * 播放页展开态：大唱片内容**只在展开态渲染**。
    * 打开主动画（PlayerInfoComponent.playEnterTransition 的单个 animateTo）里
-   * STORE_PLAYER_OPEN 翻 true → 本组件内容 if 出现，与 PlayBar 迷你唱片 if 消失
+   * playerOpen 翻 true → 本组件内容 if 出现，与 PlayBar 迷你唱片 if 消失
    **同帧配对* → geometryTransition 页内飞行（圆→圆，独立于容器延展）。
    * 收起（Index.closePlayer 的 animateTo 写 false）时逆向回飞。未展开时 Stack
    * 空挂（尺寸恒定，布局零跳动）。
    */
-  @StorageProp(STORE_PLAYER_OPEN) playerOpen: boolean = false;
+  @Computed
+  get playerOpen(): boolean {
+    return this.overlayState.playerOpen;
+  }
 
   /**
    * geometryTransition 摘除开关（Index.slideOutClose 置位）：
    * true 时 id 换空串（无转场）—— 下滑路径不做配对飞行，防迷你唱片反向配对
    * （封面斜飞回栏）。
    */
-  @StorageProp(STORE_PLAYER_GT_OFF) gtOff: boolean = false;
+  @Computed
+  get gtOff(): boolean {
+    return this.overlayState.playerGeometryOff;
+  }
   /**
    * 下滑收起进行中（Index.slideOutClose 置位，onFinish 复位）：内容挂载守卫放宽
    * 为 playerOpen || slideOut —— 下滑途中 playerOpen 已翻 false，靠本标志封面
    * 不瞬间消失、随整页滑走渐隐；GT 已摘除，迷你唱片侧 if 翻转不触发配对。
    */
-  @StorageProp(STORE_PLAYER_SLIDE_OUT) slideOut: boolean = false;
+  @Computed
+  get slideOut(): boolean {
+    return this.overlayState.playerSlideOutActive;
+  }
   /**
    * 上滑展开进行中：封面挂载守卫第三项 ——
    * 上滑展开时 playerOpen 在 slideInTransition 闭包内才翻 true，靠本标志封面
    * 在挂载首帧（屏下隐形位）即渲染、随整页上滑浮现；GT 已摘除（GT_OFF 预置），
    * PlayBar 迷你唱片侧同步保持可见（slideIn 守卫），无配对。
    */
-  @StorageProp(STORE_PLAYER_SLIDE_IN) slideIn: boolean = false;
+  @Computed
+  get slideIn(): boolean {
+    return this.overlayState.playerSlideIn;
+  }
 
   /**
    * 圆盘边长上限（vp），由宿主按「内容列高 − 标题块 − 控制区」实测预算后传入；
    * 0 = 不钳制，纯宽度驱动（仅瘦长屏成立）。
    * 折叠屏（外屏 / 展开）列宽接近列高的形态，宽度驱动的圆盘
    * 会把进度条与三键控制整块挤出屏幕底部 —— 必须按高度预算钳。
-   * 必须 @Prop：宿主在 onAreaChange 实测后才回填预算，普通成员变量只在
+   * 必须 @Param：宿主在 onAreaChange 实测后才回填预算，普通成员变量只在
    * 创建时赋值一次、后续父组件更新不同步也不触发本组件重渲染。
    */
-  @Prop @Watch('onDiscSizeChanged') discSize: number = 0;
+  @Param discSize: number = 0;
 
   /** 封面风格（两档：唱片/方卡；EntryAbility 启动首发、设置页切换重发） */
-  @StorageProp(STORE_PLAYER_COVER_STYLE) coverStyle: string = PLAYER_COVER_STYLE_DISC;
+  @Computed
+  get coverStyle(): string {
+    return this.overlayState.playerCoverStyle;
+  }
 
   /** 封面加载失败标记：切歌复位；失败时回落到下方 ♪ 兜底块，不留白 */
-  @State coverFailed: boolean = false;
+  @Local coverFailed: boolean = false;
 
-  /** 宿主实测预算回填（@Prop 同步）——暂留诊断日志，验证通过后可删 */
-  onDiscSizeChanged(_propName: string): void {
+  /** 宿主实测预算回填（@Param 同步）——暂留诊断日志，验证通过后可删 */
+  @Monitor('discSize')
+  onDiscSizeChanged(mon: IMonitor): void {
     console.info(`[CoverDisc] discSize synced: ${this.discSize}`);
   }
 
   /** 切歌 → 复位封面加载失败标记（新曲目新封面，失败回落 ♪ 兜底块） */
-  onTrackChanged(_propName: string): void {
+  @Monitor('currentTrack')
+  onTrackChanged(mon: IMonitor): void {
     this.coverFailed = false;
   }
 

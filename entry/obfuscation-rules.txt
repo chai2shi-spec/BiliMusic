@@ -1,0 +1,16 @@
+# release 构建的 ArkGuard 混淆规则（参考 Pilink entry/obfuscation-rules.txt）
+#
+# 目标：压小 ets/modules.abc（当前约 4MB，仅次于 ASR 原生库的最大单项）。
+# 只开「顶层标识符」混淆 —— 把函数/类/顶层变量名换短，缩小 abc 字符串表，
+# 收益最大且风险最低。
+#
+# 明确不启用（别随手打开）：
+#   -enable-property-obfuscation  属性名混淆。大量对象字面量直接 JSON.stringify/parse
+#                                 （B 站接口模型、本地缓存结构），属性名一改就丢字段。
+#   -enable-filename-obfuscation  文件名混淆。LazyPageRegistry 用 await import('../pages/XxxPage')
+#                                 动态导入，路径是字符串字面量，改名极易运行时炸。
+#   -enable-export-obfuscation    导出名混淆。跨模块导出名必须稳定。
+-enable-toplevel-obfuscation
+
+# 不要裁剪 hilog：release 包也要能在真机上用 hdc hilog 看行为。
+# -remove-log

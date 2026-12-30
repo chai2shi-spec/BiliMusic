@@ -73,23 +73,102 @@ export function formatLrcTime(sec: number): string {
 }
 
 /**
- * 毫秒 → LRC 时间标签字符串（[mm:ss.cc]，厘秒两位）。
- * 负值钳 0；超 99 分进位为三位分钟（解析器 \d{2,} 兼容）。
+ * 毫秒 → 分钟文本（至少两位补零：01、02 …；超 99 分为三位）。
  */
-export function formatLrcTimeMs(ms: number): string {
+export function formatLrcMinutes(ms: number): string {
   const clamped = ms > 0 ? Math.floor(ms) : 0;
   const totalCentis = Math.floor(clamped / 10);
   const minutes = Math.floor(totalCentis / 6000);
+  return minutes < 10 ? `0${minutes}` : `${minutes}`;
+}
+
+/**
+ * 毫秒 → 秒文本（秒两位 + 厘秒两位，如 23.45）。
+ */
+export function formatLrcSeconds(ms: number): string {
+  const clamped = ms > 0 ? Math.floor(ms) : 0;
+  const totalCentis = Math.floor(clamped / 10);
   const seconds = Math.floor((totalCentis % 6000) / 100);
   const centis = totalCentis % 100;
   const secText = seconds < 10 ? `0${seconds}` : `${seconds}`;
   const centiText = centis < 10 ? `0${centis}` : `${centis}`;
-  return `[${minutes}:${secText}.${centiText}]`;
+  return `${secText}.${centiText}`;
 }
 
 /**
- * LrcEntry 列表 → LRC 文本（每行 `${时间标签}${行文本}`）。
- * 供「编辑歌词」sheet 预填与转写结果人工修正。
+ * 毫秒 → LRC 时间标签字符串（[mm:ss.cc]，分钟两位补零、厘秒两位）。
+ * 负值钳 0；超 99 分进位为三位分钟（解析器 \d{2,} 兼容）。
+ */
+export function formatLrcTimeMs(ms: number): string {
+  return `[${formatLrcMinutes(ms)}:${formatLrcSeconds(ms)}]`;
+}
+
+/** 编辑歌词分钟输入：仅保留数字，最多 3 位 */
+export function sanitizeEditMinuteInput(raw: string): string {
+  let out: string = '';
+  for (let i = 0; i < raw.length && out.length < 3; i++) {
+    const ch: string = raw.charAt(i);
+    if (ch >= '0' && ch <= '9') {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+/** 编辑歌词秒输入：仅保留数字与一个小数点，整数最多 2 位、小数最多 2 位 */
+export function sanitizeEditSecondInput(raw: string): string {
+  let out: string = '';
+  let dotSeen: boolean = false;
+  let fracLen: number = 0;
+  for (let i: number = 0; i < raw.length; i++) {
+    const ch: string = raw.charAt(i);
+    if (ch >= '0' && ch <= '9') {
+      if (!dotSeen) {
+        if (out.length >= 2) {
+          continue;
+        }
+      } else {
+        if (fracLen >= 2) {
+          continue;
+        }
+        fracLen++;
+      }
+      out += ch;
+    } else if ((ch === '.' || ch === '，') && !dotSeen) {
+      dotSeen = true;
+      out += '.';
+    }
+  }
+  return out;
+}
+
+/**
+ * 编辑歌词「分 + 秒」输入 → 毫秒。
+ * 格式非法返回 -1（分钟需为非负整数，秒需在 0 ~ 59.99 之间）。
+ */
+export function editTimeToMs(minuteText: string, secondText: string): number {
+  const minRaw: string = minuteText.trim();
+  const secRaw: string = secondText.trim();
+  if (minRaw.length === 0 || secRaw.length === 0) {
+    return -1;
+  }
+  const min: number = Number(minRaw);
+  const sec: number = Number(secRaw);
+  if (Number.isNaN(min) || Number.isNaN(sec)) {
+    return -1;
+  }
+  if (!Number.isInteger(min) || min < 0 || min > 999) {
+    return -1;
+  }
+  if (sec < 0 || sec >= 60) {
+    return -1;
+  }
+  return Math.round((min * 60 + sec) * 1000);
+}
+
+/**
+ * LrcEntry 列表 → LRC 文本（每行 `${时间标签}${行文本}`，分钟两位补零）。
+ * 供转写结果人工修正 / 调试导出。
  */
 export function serializeLrcEntries(entries: Array<LrcEntry>): string {
   const lines: string[] = [];

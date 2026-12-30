@@ -20,10 +20,10 @@
  */
 
 import { MusicPlayer } from '../../player/MusicPlayer';
-import { BreakpointConstants } from '../../common/constants/BreakpointConstants';
 import { BreakpointType } from '../../common/utils/BreakpointSystem';
 import { Track } from '../../model/MusicModels';
-import { STORE_CURRENT_TRACK } from '../../common/Constants';
+import { LayoutState } from '../../common/state/LayoutState';
+import { PlayerState } from '../../common/state/PlayerState';
 import { trackVolumeGainOf } from '../../service/TrackVolumeStore';
 import { PRESS_ANIM_MS, PRESS_SCALE } from '../../common/constants/InteractionConstants';
 
@@ -38,25 +38,36 @@ const POPUP_CONTENT_WIDTH: number = 264;
 const GAIN_MIN_DB: number = -30;
 const GAIN_MAX_DB: number = 30;
 
-@Component
+@ComponentV2
 export struct VolumeChip {
+  layout: LayoutState = LayoutState.instance();
+  player: PlayerState = PlayerState.instance();
   /** 当前断点（Index 常驻注册写入）：图标 / 文字片尺寸取值用 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+
   /** 当前曲（切歌重查按曲增益并收起气泡） */
-  @StorageLink(STORE_CURRENT_TRACK) @Watch('onTrackChanged') currentTrack: Track | null = null;
+  @Computed
+  get currentTrack(): Track | null {
+    return this.player.currentTrack;
+  }
+
   /** 当前曲音量增益（dB，0 = 默认原始音量，显示图标态；否则显示带符号文字片） */
-  @State gainDb: number = 0;
+  @Local gainDb: number = 0;
   /** 气泡显隐（bindPopup 受控开关；onStateChange 双向同步，点外关闭自动回收） */
-  @State popupShow: boolean = false;
+  @Local popupShow: boolean = false;
   /** 按压反馈缩放（onTouch 驱动，不消费事件，与 onClick 共存） */
-  @State pressScale: number = 1;
+  @Local pressScale: number = 1;
 
   aboutToAppear(): void {
     this.refreshGain();
   }
 
   /** 切歌：重查新曲增益（无记录 = 0 默认）并收起气泡（旧曲的气泡状态不再适用） */
-  private onTrackChanged(): void {
+  @Monitor('currentTrack')
+  onTrackChanged(mon: IMonitor): void {
     this.refreshGain();
     this.popupShow = false;
   }

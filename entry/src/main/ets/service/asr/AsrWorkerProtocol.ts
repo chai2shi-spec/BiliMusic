@@ -6,14 +6,15 @@
  * 所以用「单个接口 + 可选字段 + type 判别」而不是判别联合。
  *
  * 消息方向（type → 方向）：
- *   run / cancel      主线程 → Worker
+ *   run / cancel / sha256      主线程 → Worker
  *   progress / result / cancelled / error   Worker → 主线程
+ *   sha256_result / sha256_error            Worker → 主线程（模型文件哈希）
  */
 
 import { AsrLine } from './AsrEngine';
 
 export interface AsrWorkerMessage {
-  /** run | cancel | progress | result | cancelled | error */
+  /** run | cancel | progress | result | cancelled | error | sha256 | sha256_result | sha256_error */
   type: string;
   /** run：模型 id（AsrModelCatalog 里的 key） */
   modelId?: string;
@@ -31,4 +32,8 @@ export interface AsrWorkerMessage {
   hasTimestamps?: boolean;
   /** error：错误文案 */
   message?: string;
+  /** sha256：待校验文件路径 */
+  sha256Path?: string;
+  /** sha256_result：文件 SHA-256（64 位小写十六进制） */
+  sha256?: string;
 }

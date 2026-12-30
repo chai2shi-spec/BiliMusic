@@ -60,7 +60,6 @@ import { taskpool } from '@kit.ArkTS';
 import { BusinessError } from '@kit.BasicServicesKit';
 import { Track } from '../../model/MusicModels';
 import {
-  PLAYER_COVER_STYLE_DISC,
   PLAYER_COVER_STYLE_SQUARE
 } from '../../model/MusicModels';
 import { PlayerConstants } from '../../common/constants/PlayerConstants';
@@ -75,35 +74,27 @@ import { MusicInfoComponent } from './MusicInfoComponent';
 import { ControlAreaComponent } from './ControlAreaComponent';
 import { CoverDiscComponent } from './CoverDiscComponent';
 import {
-  STORE_CURRENT_TRACK,
-  STORE_SAFE_TOP,
-  STORE_SAFE_BOTTOM,
   STORE_PLAYER_BG_DARK,
   STORE_PLAYER_IMAGE_COLOR,
-  STORE_FOLD_EXPANDED,
-  STORE_LOGIN_REV,
   BILI_REFERER,
   PLAYER_TRANSITION_MS,
   STORE_PLAYER_OPEN,
-  STORE_PLAYER_CONTENT_EXIT,
   STORE_PLAYER_TRANSITIONING,
   STORE_PLAYER_GT_OFF,
-  STORE_PLAYER_SLIDE_OUT,
   STORE_PLAYER_SLIDE_IN,
   STORE_PLAYER_SLIDE_OFFSET,
   STORE_PLAYER_SLIDE_ALPHA,
-  STORE_DEVICE_FOLDABLE,
-  STORE_WINDOW_WIDTH_VP,
-  STORE_WINDOW_HEIGHT_VP,
-  STORE_SAFE_LEFT,
-  STORE_SAFE_RIGHT,
-  STORE_PLAYER_COVER_STYLE,
   AUDIO_Q_DOLBY,
   AUDIO_Q_HIRES,
   GEOMETRY_ID_PLAYER_SURFACE,
   PLAYER_SURFACE_RADIUS_END_VP,
   formatTrackQuality
 } from '../../common/Constants';
+import { LayoutState } from '../../common/state/LayoutState';
+import { ThemeState } from '../../common/state/ThemeState';
+import { PlayerState } from '../../common/state/PlayerState';
+import { PlayerOverlayState } from '../../common/state/PlayerOverlayState';
+import { SignalsState } from '../../common/state/SignalsState';
 import { HttpUtil } from '../../utils/HttpUtil';
 import { getLoginUser, LoginUser } from '../../service/LoginStore';
 import { PLAYER_MAIN_CURVE, PLAYER_BG_EXIT_CURVE, LAYER_EXIT_DURATION_MS, LAYER_EXIT_DELAY_INFO, SLIDE_OPEN_MS, PLAYER_SLIDE_IN_CURVE } from '../../common/constants/InteractionConstants';
@@ -132,39 +123,76 @@ interface CoverPixelPair {
 //   · 封面   CoverDiscComponent      → 刻意**不动**（形变由 geometryTransition 独占）
 // 封面因此全程不透明：它以迷你栏唱片为起点飞行，本来就不会「浮在首页上」。
 
-@Component
+@ComponentV2
 export struct PlayerInfoComponent {
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
-  @StorageLink(STORE_CURRENT_TRACK) @Watch('onTrackChanged') currentTrack: Track | null = null;
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  player: PlayerState = PlayerState.instance();
+  overlayState: PlayerOverlayState = PlayerOverlayState.instance();
+  signals: SignalsState = SignalsState.instance();
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+
+  @Computed
+  get currentTrack(): Track | null {
+    return this.player.currentTrack;
+  }
+
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
+
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
+
   /**
-   * 沉浸背景主色（取自封面，取色失败保持默认深色）。@StorageLink 发布到
-   * STORE_PLAYER_IMAGE_COLOR：背景面 Stack 底色与各处主色消费点同源。
+   * 沉浸背景主色（取自封面，取色失败保持默认深色）。写方走
+   * AppStorage.setOrCreate(STORE_PLAYER_IMAGE_COLOR)：背景面 Stack
+   * 底色与各处主色消费点同源（StoreSync 镜像到域类，@Computed 回读）。
    */
-  @StorageLink(STORE_PLAYER_IMAGE_COLOR) imageColor: string = 'rgba(0, 0, 2, 1)';
+  @Computed
+  get imageColor(): string {
+    return this.theme.playerImageColor;
+  }
   /**
    * 深辅色 RGB：muted 深色簇，与主色同色系恒更暗，驱动 SurfaceLayers 双色渐变
    * （disc 压深渐变着色 / square 对角渐变终点）。组件内部状态、无外部消费方，
    * 不进 AppStorage。
    */
-  @State deepRgb: number[] = [0, 0, 1];
+  @Local deepRgb: number[] = [0, 0, 1];
   /** 背景图：取色成功前显示原图，成功后换模糊图 */
-  @State bgCover: PixelMap | string = '';
+  @Local bgCover: PixelMap | string = '';
   /**
-   * 折叠屏展开态：订阅全局唯一真源 service/FormFactorHolder 的
-   * STORE_FOLD_EXPANDED（EntryAbility 常驻首发）—— 播放页是懒加载 overlay，
+   * 折叠屏展开态：订阅全局唯一真源 service/FormFactorHolder
+   * （EntryAbility 常驻首发）—— 播放页是懒加载 overlay，
    * 本组件不私有注册 display 监听（不挂载就没有折叠态）。
-   * @Watch → logFoldState：折叠开合时打 [PlayerInfo] 诊断日志（真机阔折叠
-   * 判定排查证据），与 windowWidthVp 的 @Watch 共用同一回调。
+   * @Monitor → logFoldState：折叠开合时打 [PlayerInfo] 诊断日志（真机阔折叠
+   * 判定排查证据），与 windowWidthVp 的 @Monitor 共用同一回调。
    */
-  @StorageProp(STORE_FOLD_EXPANDED) @Watch('logFoldState') isFoldFull: boolean = false;
+  @Computed
+  get isFoldFull(): boolean {
+    return this.layout.foldExpanded;
+  }
   /** 背景明暗（本组件取色写入 STORE_PLAYER_BG_DARK 后回读）：标题块码率文案压深/提亮用 */
-  @StorageProp(STORE_PLAYER_BG_DARK) isBgDark: boolean = true;
+  @Computed
+  get isBgDark(): boolean {
+    return this.theme.playerBgDark;
+  }
   /** 封面风格（两档，设置页可切）：SurfaceLayers 背景分层据此分流，取色/模糊管线全风格共用不变 */
-  @StorageProp(STORE_PLAYER_COVER_STYLE) coverStyle: string = PLAYER_COVER_STYLE_DISC;
+  @Computed
+  get coverStyle(): string {
+    return this.overlayState.playerCoverStyle;
+  }
   /** 登录态版本号（音质文案随登录/退出刷新，见 qualityText 的注释） */
-  @StorageLink(STORE_LOGIN_REV) loginRev: number = 0;
+  @Computed
+  get loginRev(): number {
+    return this.signals.loginRev;
+  }
 
   /**
    * 播放页展开态（打开主动画里写 true / Index.closePlayer 里写 false）：
@@ -172,7 +200,10 @@ export struct PlayerInfoComponent {
    * PlayBar 迷你栏里的透明锚点消失，系统在「迷你栏真实视觉包围盒 ↔ 全屏」之间
    * 做几何插值（见 GEOMETRY_ID_PLAYER_SURFACE 注释）。
    */
-  @StorageProp(STORE_PLAYER_OPEN) playerOpen: boolean = false;
+  @Computed
+  get playerOpen(): boolean {
+    return this.overlayState.playerOpen;
+  }
 
   /**
    * 收起时内容层柔退信号（seq 递增，写在 Index.closePlayer 的主动画闭包**外**，
@@ -181,35 +212,47 @@ export struct PlayerInfoComponent {
    * （顶栏 / 标题 / 控制区 / 歌词）各自订阅同一信号自理（柔退淡出，
    * 各层按 LAYER_EXIT_DELAY_* 错峰）。
    */
-  @StorageProp(STORE_PLAYER_CONTENT_EXIT) @Watch('onContentExit') contentExitSeq: number = 0;
+  @Computed
+  get contentExitSeq(): number {
+    return this.overlayState.playerContentExit;
+  }
   /**
    * 收起中标志（结构性开关）：指示点走本布尔单帧消失（Swiper indicator 接受
    * boolean，挂不了数值 opacity）；自持文字块改走 contentFade 柔退。
    * 重开时组件重挂载复位。
    */
-  @State contentHidden: boolean = false;
+  @Local contentHidden: boolean = false;
   /** 自持内容柔退透明度（LG/MD 标题块）：onContentExit 内 120ms EaseIn 淡出 */
-  @State contentFade: number = 1;
+  @Local contentFade: number = 1;
   /**
    * geometryTransition 全窗摘除开关（Index.slideOutClose 置位）：
    * true 时背景面 / 封面 / 迷你唱片 / 透明锚点的 GT id 全部换空串 —— 下滑收起
    * 翻转 playerOpen 前必须先摘除（渲染一帧），否则被移除节点仍带旧 id 触发
    * 迷你唱片反向配对飞行（封面斜飞回栏）。
    */
-  @StorageProp(STORE_PLAYER_GT_OFF) gtOff: boolean = false;
+  @Computed
+  get gtOff(): boolean {
+    return this.overlayState.playerGeometryOff;
+  }
   /**
    * 下滑收起进行中（Index.slideOutClose 置位，onFinish 复位）：背景面挂载守卫从
    * 「playerOpen」放宽为「playerOpen || slideOut」—— 下滑途中 playerOpen 已翻
    * false，靠本标志背景面不析构、随整页滑走；GT 已摘除，无配对副作用。
    */
-  @StorageProp(STORE_PLAYER_SLIDE_OUT) slideOut: boolean = false;
+  @Computed
+  get slideOut(): boolean {
+    return this.overlayState.playerSlideOutActive;
+  }
   /**
    * 上滑展开进行中（PlayBar.openPlayer 的 slide 分支在挂载前预置）：① 背景面/封面挂载守卫的第三项 —— playerOpen 在
    * slideInTransition 闭包内才翻 true，靠本标志背景面/封面在挂载首帧（屏下
    * 隐形位）即已渲染；② onAppear 分流依据 —— true 走上滑主动画、false 走
    * morph 打开。slideInTransition 的 onFinish 复位（连同 TRANSITIONING / GT_OFF）。
    */
-  @StorageProp(STORE_PLAYER_SLIDE_IN) slideIn: boolean = false;
+  @Computed
+  get slideIn(): boolean {
+    return this.overlayState.playerSlideIn;
+  }
 
   /**
    * SM Swiper 当前页下标（受控）：收起开始
@@ -218,12 +261,13 @@ export struct PlayerInfoComponent {
    * 配对按真实视觉包围盒取起点，不回跳则封面从屏幕左侧外斜飞入迷你栏。回跳后
    * 起点回到屏幕中央。手势滑动经 onChange 回写，翻页行为不变。
    */
-  @State smIndex: number = 0;
+  @Local smIndex: number = 0;
   /** SM Swiper 页切换动画时长（ms）：默认 400（系统默认档），收起回跳时置 0 */
-  @State smAnimDuration: number = 400;
+  @Local smAnimDuration: number = 400;
 
   /** 柔退复位：自持内容淡出 + 指示点单帧隐藏 + SM Swiper 无动画回跳封面页（见 smIndex 注释） */
-  private onContentExit(): void {
+  @Monitor('contentExitSeq')
+  onContentExit(mon: IMonitor): void {
     this.contentHidden = true;
     // 收起开始信号在 closePlayer 主动画闭包**外**递增 → 回跳与收起飞行同帧提交；
     // 从封面页收起时 0→0 为 no-op；overlay 卸载即组件销毁，下次打开全新挂载回
@@ -250,7 +294,7 @@ export struct PlayerInfoComponent {
    * 与 MusicInfoComponent 同一套「高度预算」思路，防止矮屏（横屏平板）上
    * 宽度驱动的圆盘把控制区挤出屏幕底部。
    */
-  @State lgDiscSize: number = 0;
+  @Local lgDiscSize: number = 0;
   /** LG 左列 / 控制区实测尺寸（onAreaChange 回写） */
   private lgColW: number = 0;
   private lgColH: number = 0;
@@ -279,7 +323,10 @@ export struct PlayerInfoComponent {
   }
 
   /** 折叠屏设备标志（FormFactorHolder 写入）：阔折叠折起外屏判定（isCompactFold）的输入之一 */
-  @StorageProp(STORE_DEVICE_FOLDABLE) deviceFoldable: boolean = false;
+  @Computed
+  get deviceFoldable(): boolean {
+    return this.layout.deviceFoldable;
+  }
 
   /**
    * 当前设备形态（common/utils/DeviceForm 的 resolveForm 统一判定源）：
@@ -343,13 +390,23 @@ export struct PlayerInfoComponent {
 
   /**
    * 横竖屏：BreakpointSystem 常驻监听
-   * （orientation: landscape 媒体查询，Index 注册）写入 IS_LANDSCAPE，
+   * （orientation: landscape 媒体查询，Index 注册）写入 isLandscape，
    * 本组件只读订阅。
    */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /** 窗口内容区宽 / 高（vp）：EntryAbility 首发 + Index HdsTabs.onAreaChange 持续回写（折展开/旋转后新鲜） */
-  @StorageProp(STORE_WINDOW_WIDTH_VP) @Watch('logFoldState') windowWidthVp: number = 0;
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
+  @Computed
+  get windowWidthVp(): number {
+    return this.layout.windowWidthVp;
+  }
+
+  @Computed
+  get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
 
   /**
    * 窗口宽高比（宽/高）：阔折叠判定（isCompactFold / isWideFoldFull）的
@@ -362,7 +419,7 @@ export struct PlayerInfoComponent {
 
   /**
    * 折叠/窗口形态诊断日志（真机阔折叠判定排查证据）：
-   * 首帧（aboutToAppear）与折叠开合 / 窗口宽度回写（@Watch）时输出
+   * 首帧（aboutToAppear）与折叠开合 / 窗口宽度回写（@Monitor）时输出
    * [PlayerInfo] fold-state 前缀一行 —— 展开态、横竖屏、窗口宽高、宽高比
    * 与 isWideFoldFull 判定结果一目了然，配合 [FormFactorHolder] 日志
    * 可还原完整形态切换链。只在状态变化时打，不进 build 热路径。
@@ -374,9 +431,23 @@ export struct PlayerInfoComponent {
       + ` form=${deviceFormName(this.currentForm())} smallSquare=${this.isSmallSquareFold()}`
       + ` wideFoldFull=${this.isWideFoldFull()}`);
   }
+
+  /** 折叠开合 / 窗口宽度变化（双路径共用 logFoldState，见上方注释） */
+  @Monitor('isFoldFull', 'windowWidthVp')
+  onFoldStateChange(mon: IMonitor): void {
+    this.logFoldState();
+  }
+
   /** 水平安全区（vp）：横屏下状态栏侧边条带避让；竖屏两值为 0，padding 不生效 */
-  @StorageProp(STORE_SAFE_LEFT) safeLeft: number = 0;
-  @StorageProp(STORE_SAFE_RIGHT) safeRight: number = 0;
+  @Computed
+  get safeLeft(): number {
+    return this.layout.safeLeft;
+  }
+
+  @Computed
+  get safeRight(): number {
+    return this.layout.safeRight;
+  }
 
   /**
    * 紧凑横屏判定：横屏且窗口高低于
@@ -401,7 +472,7 @@ export struct PlayerInfoComponent {
   private landscapeAreaW: number = 0;
   private landscapeAreaH: number = 0;
   /** 紧凑横屏封面边长（vp）：0 = 首帧未实测（与 lgDiscSize 同一套实测回填思路） */
-  @State landscapeDiscSize: number = 0;
+  @Local landscapeDiscSize: number = 0;
 
   /**
    * 紧凑横屏封面预算：min(封面壳宽, 壳高 − 呼吸间隙)。
@@ -449,9 +520,12 @@ export struct PlayerInfoComponent {
     if (t === null || t === undefined) {
       return '';
     }
-    // 本地文件：没有经过 playurl 解析，码率字段是 0。只标来源，不假装有码率。
+    // 本地文件：没经过 playurl 解析，码率由播放内核在 durationUpdate 后按
+    // 「文件大小 × 8 ÷ 真实时长」反算回写 audioBandwidth（backfillLocalBitrate）。
+    // 有实测码率 → 「本地文件 · 176 kbps」；反算不可得（大小/时长缺失）→ 仅「本地文件」。
     if ((t.localFilePath ?? '').length > 0) {
-      return '本地文件';
+      const bw: string = formatTrackQuality(0, t.audioBandwidth);
+      return bw.length > 0 ? `本地文件 · ${bw}` : '本地文件';
     }
     const base: string = formatTrackQuality(t.audioQuality, t.audioBandwidth);
     if (base.length === 0) {
@@ -463,8 +537,13 @@ export struct PlayerInfoComponent {
     if (hiLabel.length > 0) {
       return `${base}${hiLabel}`;
     }
-    // 会员状态在方法体内现算：loginRev（@StorageLink）随登录/退出递增触发重渲染，
+    // 会员状态在方法体内现算：loginRev（@Computed）随登录/退出递增触发重渲染，
     // 方法体随之重读（普通成员只在创建时初始化一次的经典坑，详见 MusicInfoComponent）。
+    // ⚠️ 本行是依赖锚点：@Computed 惰性求值，qualityText 不读 loginRev 就不订阅，
+    // 登录/退出后文案不会刷新（恒 < 0 不成立，仅建立依赖，不影响返回值）。
+    if (this.loginRev < 0) {
+      return '';
+    }
     const loginUser: LoginUser | null = getLoginUser();
     const vip: number = loginUser !== null ? loginUser.vipStatus : 0;
     if (vip === 1) {
@@ -596,12 +675,18 @@ export struct PlayerInfoComponent {
   aboutToAppear(): void {
     // 背景面转场起点不再手动实测：geometryTransition 配对由系统换算
     // 迷你栏锚点的真实视觉包围盒（见 GEOMETRY_ID_PLAYER_SURFACE）。
-    this.onTrackChanged();
-    // 首帧形态基线（后续变化由 @Watch 补打），真机阔折叠判定排查证据
+    this.handleTrackChanged();
+    // 首帧形态基线（后续变化由 @Monitor 补打），真机阔折叠判定排查证据
     this.logFoldState();
   }
 
-  onTrackChanged(): void {
+  /** 切歌 → 重铺背景 / 重跑取色（@Monitor 回调与 aboutToAppear 首帧共用入口） */
+  @Monitor('currentTrack')
+  onTrackChanged(mon: IMonitor): void {
+    this.handleTrackChanged();
+  }
+
+  private handleTrackChanged(): void {
     const track: Track | null = this.currentTrack;
     // 类型保护：@StorageLink 的 Track | null 运行时可能是 undefined（=== null 拦不住，
     // 见 MusicInfoComponent.qualityText 同款结论），且持久化恢复的旧快照可能缺
@@ -611,7 +696,7 @@ export struct PlayerInfoComponent {
       this.colorToken++;
       this.themedId = '';
       this.replaceBgCover('');
-      this.imageColor = 'rgba(0, 0, 2, 1)';
+      AppStorage.setOrCreate(STORE_PLAYER_IMAGE_COLOR, 'rgba(0, 0, 2, 1)');
       this.deepRgb = [0, 0, 1];
       AppStorage.setOrCreate(STORE_PLAYER_BG_DARK, true);
       this.applyStatusBar(true);
@@ -748,7 +833,7 @@ export struct PlayerInfoComponent {
     this.getUIContext().animateTo(
       { duration: PALETTE_COLOR_ANIM_MS, curve: Curve.Friction },
       (): void => {
-        this.imageColor = buildRgba(res.main, 1);
+        AppStorage.setOrCreate(STORE_PLAYER_IMAGE_COLOR, buildRgba(res.main, 1));
       }
     );
     this.deepRgb = res.deep;
@@ -771,7 +856,7 @@ export struct PlayerInfoComponent {
         this.getUIContext().animateTo(
           { duration: PALETTE_COLOR_ANIM_MS, curve: Curve.Friction },
           (): void => {
-            this.imageColor = buildRgba(arr, 1);
+            AppStorage.setOrCreate(STORE_PLAYER_IMAGE_COLOR, buildRgba(arr, 1));
           }
         );
         this.deepRgb = [Math.round(arr[0] * 0.5), Math.round(arr[1] * 0.5), Math.round(arr[2] * 0.5)];
@@ -886,7 +971,6 @@ export struct PlayerInfoComponent {
         // slideIn —— 下滑途中 playerOpen 已翻 false，靠 slideOut 背景面不析构、
         // 随整页滑走渐隐；上滑展开时 playerOpen 在 slideInTransition 闭包内才翻
         // true，靠 slideIn 背景面在挂载首帧（屏下隐形位）即渲染、随整页上滑。
-        // 柔退路径两标志恒 false，行为与原 playerOpen 单条件完全一致。
         if (this.playerOpen || this.slideOut || this.slideIn) {
           Stack() {
             this.SurfaceLayers()

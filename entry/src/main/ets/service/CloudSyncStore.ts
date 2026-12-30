@@ -68,6 +68,15 @@ interface CloudSyncPersistedState {
   /** 本机删过的最近播放条目：曲目 id → 删除时刻（ms，TTL = 最近播放保留窗） */
   recentDeleted: Record<string, number>;
   /**
+   * 本机删过的歌单：playlistId → 删除时刻（ms）。
+   * 由 LibraryStore.deletePlaylist 直标 —— 所有本地删除路径都汇聚到它，
+   * 与写轮 ownPlaylistIds 差集推导（分不清「用户删了」和「本地弄丢了」）
+   * 有本质区别，是**可信**删除信号。读取端用它挡住「远端独有歌单」的
+   * 复活路径（只挡云端新增，绝不删本地）；写轮把它并入自己目录的
+   * tombstones.json 让删除跨设备传播。
+   */
+  playlistTombstones: Record<string, number>;
+  /**
    * 一次性墓碑豁免是否已执行（true = 已执行）。
    *
    * 旧版本在「本地同步范围恰好为 0」的轮次里，把 ownPlaylistIds 里的每一条都
@@ -102,6 +111,7 @@ function emptyState(): CloudSyncPersistedState {
     ownPlaylistIds: [],
     recentClearedAt: 0,
     recentDeleted: {},
+    playlistTombstones: {},
     tombstonePurgeV1: false,
     resetAt: 0
   };
@@ -203,6 +213,9 @@ export function initCloudSyncStore(context: common.Context): void {
         ? parsed.recentClearedAt : 0,
       recentDeleted: parsed.recentDeleted !== undefined && parsed.recentDeleted !== null
         && typeof parsed.recentDeleted === 'object' ? parsed.recentDeleted : {},
+      // 旧文件没有这个字段 = 空表起步（对旧版本升级天然兼容，无需迁移）
+      playlistTombstones: parsed.playlistTombstones !== undefined && parsed.playlistTombstones !== null
+        && typeof parsed.playlistTombstones === 'object' ? parsed.playlistTombstones : {},
       // 旧文件没有这个字段 = 尚未豁免过（注意用 === true，缺字段即 false）
       tombstonePurgeV1: parsed.tombstonePurgeV1 === true,
       resetAt: typeof parsed.resetAt === 'number' && Number.isFinite(parsed.resetAt)
@@ -407,6 +420,8 @@ export function resetCloudSyncState(): void {
   state.ownPlaylistIds = [];
   state.recentClearedAt = 0;
   state.recentDeleted = {};
+  // 歌单墓碑一并清空：云端已推倒重来、将按本机内容重传，陈旧删除痕迹无意义
+  state.playlistTombstones = {};
   state.lastReadAt = 0;
   state.lastRoundAt = 0;
   state.lastError = '';
@@ -480,5 +495,30 @@ export function putRecentTraces(deleted: Record<string, number>, clearedAt: numb
   if (clearedAt > state.recentClearedAt) {
     state.recentClearedAt = clearedAt;
   }
+  persistState();
+}
+
+/* ---------------- 歌单删除痕迹（阻断云端复活用） ---------------- */
+
+/** 本机删过的歌单表（副本；调用方改动不影响内部状态） */
+export function getPlaylistTombstones(): Record<string, number> {
+  const out: Record<string, number> = {};
+  const ids: string[] = Object.keys(state.playlistTombstones);
+  for (let i = 0; i < ids.length; i++) {
+    out[ids[i]] = state.playlistTombstones[ids[i]];
+  }
+  return out;
+}
+
+/**
+ * 记一条歌单删除（LibraryStore.deletePlaylist 直标：可信删除信号）。
+ * 读取端凭它跳过「远端独有歌单」分支里同 id 的云端加回 ——
+ * 否则「删除歌单 → 读取云端」每轮都把快照原样恢复。
+ */
+export function markPlaylistDeleted(id: string, ts: number): void {
+  if (typeof id !== 'string' || id.length === 0) {
+    return;
+  }
+  state.playlistTombstones[id] = ts;
   persistState();
 }

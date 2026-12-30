@@ -30,8 +30,8 @@ import {
   NAV_BACK_SIZE,
   NAV_TITLE_GAP
 } from '../utils/NavTitleStyle';
-import { SearchStateHolder } from '../service/SearchStateHolder';
 import { STORE_SEARCH_KEYWORD } from '../common/Constants';
+import { SearchUiState } from '../common/state/SearchUiState';
 
 /** 搜索框高（vp）：首页入口框 44 的缩短版，56 高标题栏行内上下各留 10 */
 const SEARCH_BOX_HEIGHT_VP: number = 36;
@@ -44,10 +44,14 @@ const SEARCH_BOX_RADIUS_VP: number = 18;
  * 不设搜索按钮（用户口径「看着多余」）：提交搜索走键盘
  * onSubmit，搜索框不损失任何能力。
  */
-@Component
+@ComponentV2
 export struct SearchInputBar {
-  /** 双向：栏输入 ↔ 页面（点历史词条 / 恢复会话词）。初值取 holder 的会话词，两侧同源不打架 */
-  @StorageLink(STORE_SEARCH_KEYWORD) keyword: string = SearchStateHolder.keyword;
+  searchUi: SearchUiState = SearchUiState.instance();
+  /** 双向：栏输入 ↔ 页面（点历史词条 / 恢复会话词）。经 AppStorage 写穿，StoreSync 镜像回域类，两侧同源不打架 */
+  @Computed
+  get keyword(): string {
+    return this.searchUi.searchKeyword;
+  }
 
   build() {
     // 宿主怪癖必需的中间层：height('100%') 撑满布局框 + Center 居中锚定，
@@ -87,8 +91,8 @@ export struct SearchInputBar {
               TabScrollerHolder.searchSubmit();
             })
             .onChange((v: string): void => {
-              // 回写 keyword
-              this.keyword = v;
+              // 回写 keyword：AppStorage 唯一事实源（StoreSync 镜像回域类驱动 UI）
+              AppStorage.setOrCreate(STORE_SEARCH_KEYWORD, v);
               // 清空即回初始页：✕ 或退格删到空 → 页面整体重置
               if (v.length === 0) {
                 TabScrollerHolder.searchReset();
@@ -104,8 +108,8 @@ export struct SearchInputBar {
             .width(24)
             .height(24)
             .onClick((): void => {
-              // 程序置空不触发 onChange：reset 必须自己调
-              this.keyword = '';
+              // 程序置空不触发 onChange：reset 必须自己调（写穿 AppStorage）
+              AppStorage.setOrCreate(STORE_SEARCH_KEYWORD, '');
               TabScrollerHolder.searchReset();
             })
           }

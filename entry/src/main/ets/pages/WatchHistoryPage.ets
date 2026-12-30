@@ -56,16 +56,9 @@ import {
   makeButtonMaterialModifier,
   SegmentColors
 } from '../utils/HeaderBarMaterial';
-import {
-  STORE_LOGIN_REV,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_DEEP,
-  STORE_THEME_ON,
-  STORE_WINDOW_HEIGHT_VP
-} from '../common/Constants';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { SignalsState } from '../common/state/SignalsState';
 import {
   PairOf,
   PairDataSource,
@@ -121,29 +114,31 @@ function relativeTime(tsSeconds: number): string {
   return new Date(tsSeconds * 1000).toISOString().slice(0, 10);
 }
 
-@Component
+@ComponentV2
 export struct WatchHistoryPage {
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
   /** 当前页签：0 = 观看历史（默认），1 = 稍后再看 */
-  @State tab: number = TAB_HISTORY;
+  @Local tab: number = TAB_HISTORY;
   /** 未登录：渲染登录引导空态（不发请求） */
-  @State needLogin: boolean = false;
+  @Local needLogin: boolean = false;
   /** 当前页签首屏加载中（骨架屏） */
-  @State loading: boolean = false;
+  @Local loading: boolean = false;
   /** 历史页签翻页加载中（列表底部「加载中…」） */
-  @State loadingMore: boolean = false;
+  @Local loadingMore: boolean = false;
   /** 当前页签首屏是否失败（空态区分「没记录」与「拉不到」） */
-  @State loadFailed: boolean = false;
+  @Local loadFailed: boolean = false;
   /** 失败原因（人话，含 code：该等风控过去还是该换网络） */
-  @State failReason: string = '';
+  @Local failReason: string = '';
   /** 历史页签还有没有下一页 */
-  @State hasMore: boolean = false;
+  @Local hasMore: boolean = false;
   /** 重试冷却中：按钮禁用（真正的门在 retryLocked 成员，状态只是给用户看的） */
-  @State retryCooling: boolean = false;
+  @Local retryCooling: boolean = false;
   private retryLocked: boolean = false;
   private retryTimer: number = -1;
 
   // ── 观看历史页签数据 ──
-  @State historyItems: BiliHistoryItem[] = [];
+  @Local historyItems: BiliHistoryItem[] = [];
   private historySource: ArrayDataSource<BiliHistoryItem> = new ArrayDataSource<BiliHistoryItem>([]);
   /**
    * 两列视图数据源（无状态视图）：读 historySource 现场
@@ -157,7 +152,7 @@ export struct WatchHistoryPage {
   private historyLoaded: boolean = false;
 
   // ── 稍后再看页签数据 ──
-  @State toviewItems: BiliToViewItem[] = [];
+  @Local toviewItems: BiliToViewItem[] = [];
   private toviewSource: ArrayDataSource<BiliToViewItem> = new ArrayDataSource<BiliToViewItem>([]);
   /** 两列视图数据源（同 historyPairs，读 toviewSource 现场配对） */
   private toviewPairs: PairDataSource<BiliToViewItem> = new PairDataSource<BiliToViewItem>(this.toviewSource);
@@ -165,8 +160,8 @@ export struct WatchHistoryPage {
   private toviewLoaded: boolean = false;
 
   // ── 加入歌单弹窗（官方 CustomContentDialog，与 SearchPage 同款） ──
-  @State playlistOptions: Playlist[] = [];
-  @State pickerTrack: Track | null = null;
+  @Local playlistOptions: Playlist[] = [];
+  @Local pickerTrack: Track | null = null;
   /**
    * 「加入歌单」弹窗 controller：官方 CustomContentDialog 标准对话框
    * （默认遮罩 + 官方按钮槽，替代原根 Stack 内自绘弹层）。标题/按钮为
@@ -175,34 +170,59 @@ export struct WatchHistoryPage {
    */
   private playlistPickerController: CustomDialogController | undefined = undefined;
 
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  signals: SignalsState = SignalsState.instance();
+
   /**
    * 登录态版本号：从本页「去登录」登录成功 / 退出登录时 LoginStore 会递增它，
-   * @Watch 里重新查登录态并按需加载 —— aboutToAppear 只触发一次，不订阅的话
+   * @SyncMonitor 里重新查登录态并按需加载 —— aboutToAppear 只触发一次，不订阅的话
    * 「登录成功返回本页」会一直停在登录引导空态。
    */
-  @StorageProp(STORE_LOGIN_REV) @Watch('onLoginRevChanged') loginRev: number = 0;
+  @Computed get loginRev(): number {
+    return this.signals.loginRev;
+  }
   /** 状态栏高度（vp）：自绘顶栏由本页自己顶下来 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：列表末尾要自己让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
 
   /** 主题色运行时值：分段按钮配色与操作按钮跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /**
    * 窗口高（vp，Index 常驻回写）：弹窗正文列表的高度上限在矮窗口
    * （Pura X 折叠外屏 326×326 等）按窗口高 90% 收口防截断，
    * 见 dialogBodyMaxHeightVp。
    */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
+  @Computed get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
+  @Computed get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
+  @Computed get themeOn(): string {
+    return this.theme.themeOn;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时条目两列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /** 横屏宽屏（窗口 ≥600vp 的横屏）时条目两列显示；竖屏 / 窄窗口单列不变 */
   private isTwoCol(): boolean {
+    if (this.embedded) {
+      return false;
+    }
     return TwoColumnLayout.isActive(this.currentBreakpoint, this.isLandscape);
   }
 
@@ -212,6 +232,9 @@ export struct WatchHistoryPage {
    * 无需实测——顶部占位条目（下载页同款）与空态 padding 直接绑定该值。
    */
   private barTotalHeight(): number {
+    if (this.embedded) {
+      return HISTORY_TABS_ROW_HEIGHT;
+    }
     return this.safeTop + NAV_TITLE_BAR_HEIGHT + HISTORY_TABS_ROW_HEIGHT;
   }
 
@@ -243,7 +266,7 @@ export struct WatchHistoryPage {
   }
   private player: MusicPlayer = MusicPlayer.getInstance();
   /** 子页转场横移量：常驻 '0%'，转场代理按 push/pop 临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，
@@ -456,7 +479,9 @@ export struct WatchHistoryPage {
     this.loadCurrentTab();
   }
 
-  private onLoginRevChanged(): void {
+  /** 登录态版本号变化（@SyncMonitor 入口，V2）：StoreSync 镜像 AppStorage 后同步分发 */
+  @SyncMonitor('loginRev')
+  onLoginRevChanged(m: IMonitor): void {
     const user: LoginUser | null = getLoginUser();
     if (user === null) {
       // 退出登录：清数据回登录引导态（防止残留上一账号的观看记录）
@@ -1003,7 +1028,15 @@ export struct WatchHistoryPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
         // 内容层：五态互斥（登录引导 / 骨架屏 / 失败态 / 空态 / 列表）
         Column() {
@@ -1251,16 +1284,35 @@ export struct WatchHistoryPage {
         // 扩展进底部安全区（不做底部避让，沉浸到底）
         // 大屏适配：内容列收窄居中（折叠屏展开 600vp / 平板 720vp）；
         // 横屏宽屏两列时上限放宽到 840（CONTENT_MAX_WIDTH_TWOCOL），竖屏维持原值
-        .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+        .constraintSize({ maxWidth: this.embedded ? 10000 : TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+
+        // 嵌入右栏：段切换行改为内容顶部悬浮（本页嵌入时不渲染 titleBar bottomBuilder）
+        if (this.embedded) {
+          Column() {
+            this.historyTabsRow()
+          }
+          .width('100%')
+          .position({ x: 0, y: 0 })
+        }
 
         // 顶栏渐变模糊层：盖内容列之上（z 序低于「加入歌单」
         // 弹层、低于 HDS titleBar，段切换行属标题栏 bottomBuilder、随整栏一起盖），
         // 进度由列表 onDidScroll/onScrollStop 经 topBlurUpdater 命令式驱动。
-        TopGradientBlurOverlay({
-          barHeightVp: this.barTotalHeight(),
-          updater: this.topBlurUpdater
-        })
+        if (!this.embedded) {
+          TopGradientBlurOverlay({
+            barHeightVp: this.barTotalHeight(),
+            updater: this.topBlurUpdater
+          })
+        }
       }
+      .width('100%')
+      .height('100%')
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏（真机结论见 AboutPage 注释）：
     // avoidLayoutSafeArea 挡状态栏重叠；enableComponentSafeArea 会杀材质，禁用。

@@ -7,7 +7,7 @@
  *   · 区块标题：13fp text_secondary，位于卡片上方，左缘 20；
  *   · 区块脚注：13fp text_secondary，位于卡片下方，左右 20。
  *
- * ⚠️ SectionHeader / SectionFooter 的文本必须用 @Prop：普通成员只在组件创建时
+ * ⚠️ SectionHeader / SectionFooter 的文本必须用 @Param：普通成员只在组件创建时
  * 赋值一次，父组件重渲染不会刷新（存储脚注含动态文案，普通成员会冻结）。
  *
  * 2026-11-09 设置页重设计：脚注 12fp → 13fp（字阶六档的 caption 档）、
@@ -30,7 +30,7 @@
  * ⚠️ 不能用 width('100%') + margin：百分比宽不含外边距，会向右溢出 16vp。
  * clip(true)：行按压态底色（press_overlay）随圆角裁剪，不出方角。
  */
-@Component
+@ComponentV2
 export struct InsetCard {
   /** 尾随闭包缺省时的空兜底（不渲染任何内容） */
   @Builder
@@ -55,7 +55,7 @@ export struct InsetCard {
 }
 
 /** 卡片内行间分隔线：左缩进 16 与行文字对齐（末行不画由调用方控制） */
-@Component
+@ComponentV2
 export struct CardDivider {
   build() {
     Divider()
@@ -65,9 +65,9 @@ export struct CardDivider {
 }
 
 /** 区块标题：卡片上方的小字号灰字（如「账户与同步」「常用设置」） */
-@Component
+@ComponentV2
 export struct SectionHeader {
-  @Prop headerText: string = '';
+  @Param headerText: string = '';
 
   build() {
     Text(this.headerText)
@@ -79,9 +79,9 @@ export struct SectionHeader {
 }
 
 /** 区块脚注：卡片下方的小字号说明文字（可多行，动态文案随父组件刷新） */
-@Component
+@ComponentV2
 export struct SectionFooter {
-  @Prop noteText: string = '';
+  @Param noteText: string = '';
 
   build() {
     Text(this.noteText)

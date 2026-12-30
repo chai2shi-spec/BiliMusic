@@ -10,27 +10,31 @@
  * 就会去找 ⋯。宿主页只拼数据行，视觉收口在本组件。
  */
 
-import { STORE_THEME_PRIMARY } from '../common/Constants';
 import { SHEET_ROW_H } from '../common/constants/InteractionConstants';
+import { ThemeState } from '../common/state/ThemeState';
 
-@Component
+@ComponentV2
 export struct SheetActionRow {
   /** 左侧语义图标（sys.symbol.*） */
-  icon: Resource = $r('sys.symbol.more');
+  @Param icon: Resource = $r('sys.symbol.more');
   /** 标题（16fp） */
-  title: string = '';
+  @Param title: string = '';
   /** 右侧副标注（13fp text_tertiary，空串不占位） */
-  subtitle: string = '';
+  @Param subtitle: string = '';
   /** 单选选中态（尾随 ✓，18 号主题色）；与 subtitle 互斥显示 */
-  checked: boolean = false;
+  @Param checked: boolean = false;
   /** 危险操作：标题 / 图标用 state_error 色（与安全操作分开分组由宿主页负责） */
-  danger: boolean = false;
+  @Param danger: boolean = false;
   /** 禁用态（如「正在拉取…」时禁点）：透明度降级 + 不响应点击 */
-  disabled: boolean = false;
+  @Param disabled: boolean = false;
   /** 点击回调 */
-  onClickAction: () => void = (): void => {};
+  @Param onClickAction: () => void = (): void => {};
+  theme: ThemeState = ThemeState.instance();
   /** 主题色运行时值：选中 ✓ 颜色跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
 
   build() {
     Row({ space: 12 }) {

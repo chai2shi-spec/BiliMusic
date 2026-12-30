@@ -1,0 +1,1464 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>播放页 · iPod Classic 重设计（HTML 原型）</title>
+<style>
+  /* ============ 播放页原型 · iPod Classic 重设计 ============
+     页面本身就是一台贴脸的 iPod：390×844 铺满，无舞台无边框。
+     上：放大的黑玻璃屏（374×412，留 8 / 50 边）；下：白色聚碳酸酯 + Click Wheel ⌀276。
+     机身不印字标 / 微印，只有屏与转盘。
+     ============================================================ */
+  :root{
+    --panel:#0F0F13; --line:rgba(255,255,255,.08); --txt:#ECECF2; --dim:#9898A4; --dim2:#6C6C78;
+    --blue:#4A90D9; --blue-hi:#6BB6F0;
+  }
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{min-height:100%}
+  body{
+    background:#070709;color:var(--txt);
+    font-family:"HarmonyOS Sans SC","PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    -webkit-font-smoothing:antialiased;padding:44px 48px 48px;position:relative;overflow-x:hidden;
+  }
+  body::before{
+    content:"";position:fixed;inset:0;pointer-events:none;
+    background:
+      radial-gradient(760px 600px at 22% 40%,rgba(74,144,217,.12),transparent 70%),
+      radial-gradient(820px 520px at 94% 4%,rgba(251,114,153,.055),transparent 70%),
+      radial-gradient(600px 400px at 50% 100%,rgba(255,255,255,.025),transparent 70%);
+  }
+  .app{position:relative;display:flex;gap:66px;align-items:flex-start;justify-content:center;max-width:1240px;margin:0 auto}
+
+  /* ================= 手机 / 机身 ================= */
+  .stage{flex:none;display:flex;flex-direction:column;align-items:center;gap:16px}
+  .rim{
+    padding:3px;border-radius:57px;
+    background:linear-gradient(152deg,#F6F6F8 0%,#8B8B93 18%,#EDEDF1 36%,#6C6C75 60%,#D4D4DB 80%,#82828B 100%);
+    box-shadow:0 44px 96px rgba(0,0,0,.74),0 14px 30px rgba(0,0,0,.56),0 0 0 1px rgba(0,0,0,.65);
+  }
+  .phone{
+    position:relative;width:390px;height:844px;border-radius:54px;overflow:hidden;
+    --face-hi:#FBFAF6; --face:#F5F3EE; --face-lo:#E8E5DE;
+    --ring-hi:#F0EEE8; --ring:#E7E3DB; --ring-lo:#DAD6CD;
+    --btn-hi:#FCFAF6; --btn:#F7F5F0; --btn-lo:#EDEAE3;
+    --engrave:#A19D95;
+    --sheen:rgba(255,255,255,.62); --trim:rgba(255,255,255,.72); --os-ink:#17171A;
+    background:linear-gradient(176deg,var(--face-hi) 0%,var(--face) 32%,var(--face-lo) 100%);
+    box-shadow:inset 2px 0 8px rgba(0,0,0,.05),inset -2px 0 8px rgba(0,0,0,.05),inset 0 1px 1px rgba(255,255,255,.9);
+    user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent;
+  }
+  .phone.dark{
+    --face-hi:#303036; --face:#212125; --face-lo:#151518;
+    --ring-hi:#36363C; --ring:#26262B; --ring-lo:#1A1A1E;
+    --btn-hi:#3D3D43; --btn:#2E2E33; --btn-lo:#222226;
+    --engrave:#66666E;
+    --sheen:rgba(255,255,255,.07); --trim:rgba(255,255,255,.20); --os-ink:#F2F2F5;
+    box-shadow:inset 2px 0 8px rgba(0,0,0,.35),inset -2px 0 8px rgba(0,0,0,.35),inset 0 1px 1px rgba(255,255,255,.10);
+  }
+  .phone::before{
+    content:"";position:absolute;left:0;right:0;top:0;height:46%;pointer-events:none;z-index:1;
+    background:linear-gradient(180deg,var(--sheen) 0%,rgba(255,255,255,0) 100%);
+  }
+
+  /* 系统状态栏（示意手机页，不是屏幕内容） */
+  .osbar{
+    position:absolute;left:0;right:0;top:0;height:50px;padding:8px 30px 0;z-index:8;
+    display:flex;align-items:center;justify-content:space-between;color:var(--os-ink);
+    font-size:14.5px;font-weight:600;letter-spacing:.2px;pointer-events:none;
+  }
+  .os-ic{display:flex;align-items:center;gap:6px}
+  .os-svg{height:11px;fill:currentColor;display:block}
+  .os-bat{position:relative;width:23px;height:11.5px;border:1.2px solid currentColor;border-radius:3.2px;opacity:.9}
+  .os-bat::before{content:"";position:absolute;left:1.6px;top:1.6px;bottom:1.6px;width:13px;background:currentColor;border-radius:1.4px}
+  .os-bat::after{content:"";position:absolute;right:-3.6px;top:3px;width:2px;height:4px;border-radius:0 2px 2px 0;background:currentColor}
+
+  /* ================= 玻璃屏 ================= */
+  .glass{
+    position:absolute;left:8px;top:50px;width:374px;height:412px;border-radius:12px;z-index:4;
+    background:#050507;overflow:hidden;
+    box-shadow:
+      0 0 0 1px rgba(0,0,0,.78),
+      0 0 0 2px var(--trim),
+      0 0 0 3px rgba(0,0,0,.16),
+      0 3px 9px rgba(0,0,0,.28),
+      inset 0 0 0 1px rgba(255,255,255,.09),
+      inset 0 2px 5px rgba(0,0,0,.9);
+  }
+  .glass::after{ /* 12° 玻璃反光带 */
+    content:"";position:absolute;left:-72px;top:-70px;width:160px;height:430px;transform:rotate(12deg);
+    background:linear-gradient(90deg,rgba(255,255,255,0) 0%,rgba(255,255,255,.075) 42%,rgba(255,255,255,.028) 100%);
+    pointer-events:none;z-index:30;
+  }
+  .glass::before{ /* 顶部玻璃唇光 */
+    content:"";position:absolute;left:0;right:0;top:0;height:34px;z-index:29;pointer-events:none;
+    background:linear-gradient(180deg,rgba(255,255,255,.055),rgba(255,255,255,0));
+  }
+
+  .scr{
+    position:absolute;inset:0;display:flex;flex-direction:column;min-height:0;
+    background:#050507;opacity:0;transform:translateX(14px);pointer-events:none;
+    transition:opacity .18s ease,transform .18s cubic-bezier(.2,0,0,1);
+  }
+  .scr.on{opacity:1;transform:none;pointer-events:auto;z-index:2}
+
+  /* 屏幕标题条 */
+  .sbar{
+    flex:none;height:28px;display:flex;align-items:center;justify-content:space-between;
+    padding:0 12px;background:#101015;border-bottom:1px solid rgba(255,255,255,.05);
+    color:#8B8B93;font-size:10px;letter-spacing:.25px;white-space:nowrap;
+  }
+  .sbar .l{display:flex;align-items:center;gap:5px;min-width:0}
+  .sbar .l b{color:#D8D8DE;font-size:13.5px;font-weight:700;letter-spacing:.2px}
+  .sbar .r{display:flex;align-items:center;gap:6px}
+  .sbar .tri{width:9px;height:9px;color:#8B8B93;fill:currentColor}
+  .sbar .l.scrub{color:#7FBEF5}
+  .sbar .l.scrub .tri{color:#7FBEF5}
+  .sbar .ico{width:11px;height:9.5px;color:#8B8B93;fill:none;display:block}
+  .sbar .ico.off{display:none}
+  .bat{width:15px;height:8px;border:1px solid #5E5E67;border-radius:2px;position:relative;flex:none}
+  .bat i{position:absolute;left:1.2px;top:1.2px;bottom:1.2px;width:9px;background:#9A9AA2;border-radius:.8px}
+  .bat::after{content:"";position:absolute;right:-3.2px;top:2px;width:1.6px;height:3.2px;background:#5E5E67;border-radius:0 1px 1px 0}
+
+  /* ---------- 正在播放（左封面 + 右信息） ---------- */
+  .np{flex:1;display:flex;align-items:center;gap:16px;padding:0 18px;min-height:0}
+  .np-art{
+    width:152px;height:152px;flex:none;border-radius:4px;overflow:hidden;background:#111;
+    box-shadow:0 0 0 1px #26262E,0 8px 18px rgba(0,0,0,.68);
+  }
+  .np-art svg{display:block;width:100%;height:100%}
+  .np-art.swap svg{animation:artIn .22s cubic-bezier(.34,1.3,.64,1)}
+  @keyframes artIn{from{opacity:.35;transform:scale(.93)}to{opacity:1;transform:scale(1)}}
+  .np-info{flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center}
+  .np-title{
+    font-size:20px;font-weight:700;color:#fff;line-height:1.22;letter-spacing:.2px;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .np-artist{font-size:14px;color:#A8A8B0;margin-top:7px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .np-album{font-size:12px;color:#6E6E78;margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .np-prog{margin-top:24px}
+  .np-track{position:relative;height:3px;border-radius:2px;background:#292930;transition:height .16s ease}
+  .np-track i{
+    position:absolute;left:0;top:0;bottom:0;width:33%;border-radius:2px;
+    background:linear-gradient(90deg,#5AA9E6,#3E86D0);transition:width .22s linear;
+  }
+  .np-times{
+    display:flex;justify-content:space-between;margin-top:7px;font-size:11px;color:#7C7C85;
+    font-variant-numeric:tabular-nums;letter-spacing:.2px;transition:color .16s ease;
+  }
+  .np-prog.scrubbing .np-track{height:6px}
+  .np-prog.scrubbing .np-times{color:#fff;font-weight:600;font-size:12px}
+  .np-prog.scrubbing .np-times span:first-child{color:#8FCBFF}
+
+  /* ---------- 歌词 ---------- */
+  .lrc{flex:1;display:flex;align-items:center;justify-content:center;padding:0 24px;min-height:0;text-align:center}
+  .lrc-wrap{display:flex;flex-direction:column;align-items:center;gap:19px;width:100%}
+  .lrc.swap .lrc-wrap{animation:lrcIn .18s ease}
+  @keyframes lrcIn{from{opacity:.25;transform:translateY(5px)}to{opacity:1;transform:none}}
+  .lrc-o{
+    font-size:12.5px;color:#5E5E68;line-height:1.4;max-width:100%;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .lrc-c{
+    font-size:21px;font-weight:700;color:#fff;line-height:1.3;padding-bottom:7px;
+    border-bottom:2px solid var(--blue);letter-spacing:.2px;max-width:100%;
+    white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .lrc-next{min-height:19px}
+
+  /* ---------- 通用列表（菜单 / 队列 / 封面流底部） ---------- */
+  .list{flex:1;min-height:0;overflow:hidden;padding-top:2px}
+  .m-row,.q-row{
+    display:flex;align-items:center;gap:6px;padding:0 12px;position:relative;cursor:pointer;
+    white-space:nowrap;
+  }
+  .m-row{height:40px;font-size:14.5px;color:#D2D2D8;letter-spacing:.1px}
+  .m-row .sub{margin-left:auto;font-size:11.5px;color:#73737C;font-variant-numeric:tabular-nums}
+  .m-row .chev{width:7px;height:11px;flex:none;fill:none;stroke:#5C5C65;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+  #menuList{display:flex;flex-direction:column;justify-content:center}
+  .m-row.on,.q-row.on,.fl-row.on{
+    background:linear-gradient(180deg,#5AA9E6 0%,#2F6DB5 100%);color:#fff;
+    box-shadow:inset 0 1px 0 rgba(214,238,255,.55),inset 0 -1px 0 rgba(214,238,255,.42);
+  }
+  .m-row.on .sub{color:rgba(255,255,255,.86)}
+  .m-row.on .chev{stroke:rgba(255,255,255,.92)}
+  .menu-foot{
+    margin-top:auto;padding:0 12px 9px;display:flex;justify-content:space-between;
+    font-size:9.5px;color:#565660;letter-spacing:.2px;
+  }
+  .q-foot{flex:none;padding:6px 12px 10px;display:flex;justify-content:space-between;font-size:10px;color:#565660;letter-spacing:.2px;border-top:1px solid rgba(255,255,255,.05)}
+  #qList{display:flex;flex-direction:column;justify-content:center}
+  .q-row{height:34px;font-size:13.5px;color:#C6C6CD}
+  .q-row .n{width:24px;flex:none;text-align:right;font-size:11px;color:#60606A;font-variant-numeric:tabular-nums;margin-right:4px}
+  .q-row .t{overflow:hidden;text-overflow:ellipsis}
+  .q-row .cur{font-style:normal;color:#7FBEF5;margin-right:4px;font-size:11.5px}
+  .q-row .d{margin-left:auto;font-size:11px;color:#6E6E78;font-variant-numeric:tabular-nums;padding-left:10px}
+  .q-row.on .n,.q-row.on .d{color:rgba(255,255,255,.86)}
+  .q-row.on .cur{color:#fff}
+
+  /* ---------- 封面流 ---------- */
+  .cf{flex:1;display:flex;flex-direction:column;min-height:0}
+  .cf-stage{
+    flex:none;height:192px;position:relative;overflow:hidden;
+    perspective:620px;perspective-origin:50% 42%;
+    background:radial-gradient(ellipse 72% 82% at 50% 40%,#14141C 0%,#09090D 60%,#050507 100%);
+  }
+  .cf-inner{position:absolute;inset:0;transform-style:preserve-3d}
+  .cf-glow{
+    position:absolute;left:50%;top:56%;width:310px;height:112px;transform:translate(-50%,-50%);
+    background:radial-gradient(ellipse at 50% 50%,rgba(126,166,226,.20) 0%,rgba(90,130,200,.08) 42%,rgba(0,0,0,0) 72%);
+    filter:blur(9px);pointer-events:none;z-index:0;
+  }
+  .cf-item{
+    position:absolute;left:50%;top:33%;width:120px;height:120px;margin:-60px 0 0 -60px;
+    transform-style:preserve-3d;cursor:pointer;opacity:0;
+    transition:transform .26s cubic-bezier(.2,.72,.24,1),opacity .26s ease;
+  }
+  .cf-art{
+    width:100%;height:100%;border-radius:2px;overflow:hidden;position:relative;z-index:2;
+    box-shadow:0 0 0 1px #27272F,0 12px 24px rgba(0,0,0,.72);
+  }
+  .cf-art svg{display:block;width:100%;height:100%}
+  .cf-reflect{
+    position:absolute;left:0;top:100%;width:100%;height:100%;margin-top:5px;z-index:1;
+    transform:scaleY(-1);opacity:.36;pointer-events:none;
+    -webkit-mask-image:linear-gradient(to bottom,rgba(0,0,0,0) 0%,rgba(0,0,0,.85) 46%,#000 100%);
+    mask-image:linear-gradient(to bottom,rgba(0,0,0,0) 0%,rgba(0,0,0,.85) 46%,#000 100%);
+  }
+  .cf-reflect svg{display:block;width:100%;height:100%}
+  .cf-meta{
+    position:absolute;left:0;right:0;bottom:0;padding:11px 12px 4px;text-align:center;
+    background:linear-gradient(0deg,rgba(5,5,7,.93) 34%,rgba(5,5,7,0));
+    pointer-events:none;z-index:12;line-height:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+  }
+  .cf-meta .t{font-size:12.5px;font-weight:600;color:#fff;letter-spacing:.2px}
+  .cf-meta .a{font-size:11px;color:#8E8E99}
+  .cf-list{flex:1;min-height:0;overflow:hidden;border-top:1px solid rgba(255,255,255,.075);padding-top:1px}
+  .fl-row{height:30px;display:flex;align-items:center;padding:0 13px;font-size:12.5px;color:#B7B7BF;gap:8px;cursor:pointer;white-space:nowrap}
+  .fl-row .n{width:16px;flex:none;text-align:right;font-size:10.5px;color:#63636C;font-variant-numeric:tabular-nums}
+  .fl-row .t{overflow:hidden;text-overflow:ellipsis}
+  .fl-row .d{margin-left:auto;font-size:10.5px;color:#6E6E78;font-variant-numeric:tabular-nums;padding-left:10px}
+  .fl-row.on .n,.fl-row.on .d{color:rgba(255,255,255,.86)}
+
+  /* ================= Click Wheel ⌀276 ================= */
+  .wheel{
+    position:absolute;left:50%;top:522px;width:276px;height:276px;margin-left:-138px;border-radius:50%;z-index:5;
+    background:radial-gradient(circle at 50% 42%,var(--ring-hi) 0%,var(--ring) 62%,var(--ring-lo) 100%);
+    box-shadow:
+      0 0 0 1px rgba(0,0,0,.16), 0 2px 4px rgba(0,0,0,.10),
+      inset 0 4px 11px rgba(0,0,0,.135),
+      inset 0 -3px 7px rgba(255,255,255,.92),
+      inset 0 0 0 1px rgba(0,0,0,.05),
+      0 1px 1px rgba(255,255,255,.55);
+    touch-action:none;cursor:grab;
+  }
+  .phone.dark .wheel{
+    background:radial-gradient(circle at 50% 42%,#37373D 0%,#26262B 62%,#1C1C20 100%);
+    box-shadow:
+      0 0 0 1px rgba(0,0,0,.65), 0 2px 5px rgba(0,0,0,.4),
+      inset 0 3px 9px rgba(0,0,0,.55),
+      inset 0 -2px 5px rgba(255,255,255,.06),
+      0 1px 1px rgba(255,255,255,.05);
+  }
+  .wheel.grabbing{cursor:grabbing}
+
+  .sector{
+    position:absolute;inset:0;border-radius:50%;pointer-events:none;opacity:0;
+    filter:blur(3px) drop-shadow(0 0 2px rgba(0,0,0,.10));
+    transition:opacity .26s ease;
+    -webkit-mask-image:radial-gradient(circle at 50% 50%,transparent 0 42.5%,#000 47% 95%,transparent 100%);
+    mask-image:radial-gradient(circle at 50% 50%,transparent 0 42.5%,#000 47% 95%,transparent 100%);
+  }
+
+  .center{
+    position:absolute;left:50%;top:50%;width:118px;height:118px;margin:-59px 0 0 -59px;border-radius:50%;
+    border:none;padding:0;cursor:pointer;z-index:3;outline:none;touch-action:none;
+    background:radial-gradient(circle at 50% 36%,var(--btn-hi) 0%,var(--btn) 58%,var(--btn-lo) 100%);
+    box-shadow:
+      0 0 0 1px rgba(0,0,0,.11),
+      inset 0 1.5px 2px rgba(255,255,255,.95),
+      inset 0 -1.5px 3px rgba(0,0,0,.05),
+      0 2px 5px rgba(0,0,0,.11);
+    display:flex;align-items:center;justify-content:center;
+    transition:transform .12s ease,box-shadow .12s ease;
+  }
+  .center span{font-size:8.5px;font-weight:700;letter-spacing:2.4px;text-indent:2.4px;color:rgba(0,0,0,.26)}
+  .center:active{transform:scale(.975);box-shadow:0 0 0 1px rgba(0,0,0,.13),inset 0 2px 5px rgba(0,0,0,.10),0 1px 2px rgba(0,0,0,.08)}
+  .phone.dark .center{
+    background:radial-gradient(circle at 50% 36%,#404046 0%,#2E2E33 58%,#222226 100%);
+    box-shadow:0 0 0 1px rgba(0,0,0,.7),inset 0 1.5px 2px rgba(255,255,255,.10),inset 0 -1.5px 3px rgba(0,0,0,.3),0 2px 4px rgba(0,0,0,.4);
+  }
+  .phone.dark .center span{color:rgba(255,255,255,.24)}
+
+  .sym{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);color:var(--engrave);pointer-events:none;line-height:1;transition:color .12s ease}
+  .sym.n{top:calc(50% - 98px);font-size:10.5px;font-weight:700;letter-spacing:2.4px;text-indent:2.4px;text-shadow:0 .5px 0 rgba(255,255,255,.55)}
+  .phone.dark .sym.n{text-shadow:0 -.5px 0 rgba(0,0,0,.6)}
+  .sym.s{top:calc(50% + 98px)}
+  .sym.w{left:calc(50% - 98px)}
+  .sym.e{left:calc(50% + 98px)}
+  .sym svg{display:block;width:20px;height:17px;fill:currentColor;filter:drop-shadow(0 .5px 0 rgba(255,255,255,.5))}
+  .phone.dark .sym svg{filter:drop-shadow(0 -.5px 0 rgba(0,0,0,.6))}
+  .sym.press{color:#5F5F68}
+  .phone.dark .sym.press{color:#8F8F99}
+
+  /* ================= 右侧说明面板 ================= */
+  .panel{width:492px;flex:none;padding-top:6px;color:#DCDCE4}
+  .kick{font-size:10.5px;font-weight:700;letter-spacing:2.6px;color:#76B6E9}
+  h1{font-size:33px;line-height:1.2;font-weight:800;letter-spacing:.6px;margin-top:12px;color:#F5F5F8}
+  .lead{margin-top:13px;font-size:12.8px;line-height:1.85;color:#9A9AA6;max-width:472px}
+  .lead b{color:#D2D2DC;font-weight:600}
+
+  .ctl{margin-top:22px;padding:15px 16px;border:1px solid var(--line);border-radius:14px;background:rgba(255,255,255,.022);display:flex;flex-direction:column;gap:11px}
+  .ctl-row{display:flex;align-items:center;gap:12px}
+  .ctl-k{width:30px;flex:none;font-size:10.5px;color:#6F6F7C;letter-spacing:1px}
+  .seg{display:flex;gap:3px;flex-wrap:wrap}
+  .seg button{
+    height:28px;padding:0 11px;border-radius:8px;border:1px solid transparent;cursor:pointer;
+    background:transparent;color:#8D8D9A;font-size:11.5px;letter-spacing:.2px;font-family:inherit;
+    transition:background .15s,color .15s,border-color .15s;
+  }
+  .seg button:hover{color:#D6D6E0;background:rgba(255,255,255,.05)}
+  .seg button.on{background:linear-gradient(180deg,#5AA9E6,#2F6DB5);color:#fff;font-weight:600;box-shadow:inset 0 1px 0 rgba(214,238,255,.5),0 4px 12px rgba(47,109,181,.4)}
+
+  .cols{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:24px}
+  .blk-h{font-size:10.5px;font-weight:700;letter-spacing:1.8px;color:#82A9CE;margin-bottom:10px}
+  .blk-h em{font-style:normal;font-weight:400;letter-spacing:.4px;color:#5F6672;margin-left:6px;font-size:10px}
+  .how{list-style:none;display:flex;flex-direction:column;gap:7px}
+  .how li{display:flex;gap:8px;font-size:11.3px;line-height:1.55;color:#8F8F9C}
+  .how b{flex:none;color:#D8D8E2;font-weight:600;min-width:44px}
+  .tbl{width:100%;border-collapse:collapse}
+  .tbl td{padding:5.5px 0;font-size:11px;color:#8F8F9C;border-bottom:1px solid rgba(255,255,255,.05)}
+  .tbl td:last-child{text-align:right;color:#D4D4DE;font-family:"Cascadia Mono",Consolas,"SF Mono",monospace;font-size:10.5px;font-variant-numeric:tabular-nums}
+  .tbl tr:last-child td{border-bottom:none}
+
+  .sw{display:flex;flex-wrap:wrap;gap:8px 12px;margin-top:2px}
+  .sw-i{display:flex;align-items:center;gap:6px;font-size:10.5px;color:#9A9AA6}
+  .sw-i i{width:15px;height:15px;border-radius:4px;box-shadow:0 0 0 1px rgba(255,255,255,.14)}
+
+  .motion{margin-top:24px;padding-top:18px;border-top:1px solid var(--line)}
+  .mgrid{display:grid;grid-template-columns:1fr 1fr 1fr;gap:13px 20px}
+  .mgrid div{display:flex;flex-direction:column;gap:3px}
+  .mgrid b{font-size:11.5px;font-weight:600;color:#E4E4EE;font-family:"Cascadia Mono",Consolas,monospace;letter-spacing:.2px}
+  .mgrid span{font-size:10.5px;color:#7F7F8C;line-height:1.5}
+
+  .foot{margin-top:20px;font-size:10.5px;line-height:1.75;color:#63636F}
+  .foot code{font-family:"Cascadia Mono",Consolas,monospace;font-size:9.8px;background:#191920;padding:1.5px 5px;border-radius:4px;color:#A9BCDD}
+  .cap{font-size:10.5px;color:#63636F;letter-spacing:.4px}
+
+  @media (max-width:1120px){
+    body{padding:28px 18px 40px}
+    .app{flex-direction:column;align-items:center;gap:40px}
+    .panel{width:min(492px,100%)}
+  }
+</style>
+</head>
+<body>
+
+<div class="app">
+
+  <!-- ======================= 舞台：手机就是播放页 ======================= -->
+  <section class="stage">
+    <div class="rim">
+      <div class="phone" id="phone">
+
+        <!-- 系统状态栏（示意） -->
+        <div class="osbar">
+          <span>9:41</span>
+          <span class="os-ic">
+            <svg class="os-svg" viewBox="0 0 18 12" style="width:17px"><rect x="0" y="8" width="3" height="4" rx=".8"/><rect x="5" y="5.5" width="3" height="6.5" rx=".8"/><rect x="10" y="3" width="3" height="9" rx=".8"/><rect x="15" y=".5" width="3" height="11.5" rx=".8"/></svg>
+            <svg class="os-svg" viewBox="0 0 16 12" style="width:15px" fill="none" stroke="currentColor" stroke-linecap="round"><path d="M1.4 4.3a9.4 9.4 0 0 1 13.2 0" stroke-width="1.7"/><path d="M4 7a5.7 5.7 0 0 1 8 0" stroke-width="1.7"/><circle cx="8" cy="9.9" r="1.35" fill="currentColor" stroke="none"/></svg>
+            <span class="os-bat"></span>
+          </span>
+        </div>
+
+        <!-- 黑玻璃屏 -->
+        <div class="glass" id="glass">
+
+          <!-- ① 正在播放 -->
+          <div class="scr on" data-scr="nowplaying">
+            <div class="sbar">
+              <div class="l" id="npL">
+                <svg class="tri" viewBox="0 0 10 10"><use id="npIcoUse" href="#ico-play"/></svg>
+                <span id="npHead">正在播放</span>
+              </div>
+              <div class="r">
+                <svg class="ico sb-shuf off" viewBox="0 0 12 10"><use href="#ico-shuffle"/></svg>
+                <svg class="ico sb-rep" viewBox="0 0 13 10"><use href="#ico-repeat"/></svg>
+                <span class="bat"><i></i></span>
+              </div>
+            </div>
+            <div class="np">
+              <div class="np-art" id="npArt">
+                <svg viewBox="0 0 240 240"><use id="npArtUse" href="#art1"/></svg>
+              </div>
+              <div class="np-info">
+                <div class="np-title" id="npTitle">夜航星</div>
+                <div class="np-artist" id="npArtist">不才</div>
+                <div class="np-album" id="npAlbum">《夜航星》</div>
+                <div class="np-prog" id="npProg">
+                  <div class="np-track"><i id="npFill"></i></div>
+                  <div class="np-times"><span id="npCur">1:24</span><span id="npRem">-2:48</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ② 封面流 -->
+          <div class="scr" data-scr="flow">
+            <div class="sbar">
+              <div class="l"><span>封面流</span></div>
+              <div class="r">
+                <svg class="ico sb-shuf off" viewBox="0 0 12 10"><use href="#ico-shuffle"/></svg>
+                <svg class="ico sb-rep" viewBox="0 0 13 10"><use href="#ico-repeat"/></svg>
+                <span class="bat"><i></i></span>
+              </div>
+            </div>
+            <div class="cf">
+              <div class="cf-stage" id="cfStage">
+                <div class="cf-glow"></div>
+                <div class="cf-inner" id="cfInner"></div>
+                <div class="cf-meta"><span class="t" id="cfTitle"></span><span class="a" id="cfArtist"></span></div>
+              </div>
+              <div class="cf-list" id="cfList"></div>
+            </div>
+          </div>
+
+          <!-- ③ 歌词 -->
+          <div class="scr" data-scr="lyrics">
+            <div class="sbar">
+              <div class="l"><span id="lrcHead">歌词</span></div>
+              <div class="r">
+                <svg class="ico sb-shuf off" viewBox="0 0 12 10"><use href="#ico-shuffle"/></svg>
+                <svg class="ico sb-rep" viewBox="0 0 13 10"><use href="#ico-repeat"/></svg>
+                <span class="bat"><i></i></span>
+              </div>
+            </div>
+            <div class="lrc" id="lrcBox">
+              <div class="lrc-wrap">
+                <div class="lrc-o" id="lrcPrev"></div>
+                <div class="lrc-c" id="lrcCur"></div>
+                <div class="lrc-o lrc-next" id="lrcNext"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ④ 播放队列 -->
+          <div class="scr" data-scr="queue">
+            <div class="sbar">
+              <div class="l"><span id="qHead">播放队列 · 1 / 6</span></div>
+              <div class="r">
+                <svg class="ico sb-shuf off" viewBox="0 0 12 10"><use href="#ico-shuffle"/></svg>
+                <svg class="ico sb-rep" viewBox="0 0 13 10"><use href="#ico-repeat"/></svg>
+                <span class="bat"><i></i></span>
+              </div>
+            </div>
+            <div class="list" id="qList"></div>
+            <div class="q-foot"><span>深夜单曲循环</span><span>共 6 首 · 25:14</span></div>
+          </div>
+
+          <!-- ⑤ 主菜单 -->
+          <div class="scr" data-scr="menu">
+            <div class="sbar">
+              <div class="l"><b>主菜单</b></div>
+              <div class="r">
+                <svg class="ico sb-shuf off" viewBox="0 0 12 10"><use href="#ico-shuffle"/></svg>
+                <svg class="ico sb-rep" viewBox="0 0 13 10"><use href="#ico-repeat"/></svg>
+                <span class="bat"><i></i></span>
+              </div>
+            </div>
+            <div class="list" id="menuList">
+              <div class="m-row on" data-act="nowplaying"><span>正在播放</span><span class="sub" id="mSub0">夜航星</span><svg class="chev" viewBox="0 0 8 12"><path d="M1.5 1.2L6.4 6 1.5 10.8"/></svg></div>
+              <div class="m-row" data-act="flow"><span>封面流</span><svg class="chev" viewBox="0 0 8 12"><path d="M1.5 1.2L6.4 6 1.5 10.8"/></svg></div>
+              <div class="m-row" data-act="lyrics"><span>歌词</span><svg class="chev" viewBox="0 0 8 12"><path d="M1.5 1.2L6.4 6 1.5 10.8"/></svg></div>
+              <div class="m-row" data-act="queue"><span>播放队列</span><span class="sub" id="mSub3">6 首</span><svg class="chev" viewBox="0 0 8 12"><path d="M1.5 1.2L6.4 6 1.5 10.8"/></svg></div>
+              <div class="m-row" data-act="shuffle"><span>随机播放</span><span class="sub" id="mSub4">关</span><svg class="chev" viewBox="0 0 8 12"><path d="M1.5 1.2L6.4 6 1.5 10.8"/></svg></div>
+              <div class="m-row" data-act="repeat"><span>重复</span><span class="sub" id="mSub5">全部</span><svg class="chev" viewBox="0 0 8 12"><path d="M1.5 1.2L6.4 6 1.5 10.8"/></svg></div>
+            </div>
+            <div class="menu-foot"><span>深夜单曲循环</span><span>6 首 · 25:14 · 无损</span></div>
+          </div>
+
+        </div><!-- /glass -->
+
+        <!-- Click Wheel -->
+        <div class="wheel" id="wheel" aria-label="Click Wheel">
+          <div class="sector" id="sector"></div>
+          <button class="center" id="btnSelect" type="button" aria-label="Select"><span>SELECT</span></button>
+          <div class="sym n" data-key="menu">MENU</div>
+          <div class="sym w" data-key="prev">
+            <svg viewBox="0 0 22 16"><rect x="1" y="2.4" width="2.4" height="11.2" rx=".6"/><path d="M20 2.2v11.6L10.6 8z"/><path d="M11.4 2.2v11.6L2.6 8z"/></svg>
+          </div>
+          <div class="sym e" data-key="next">
+            <svg viewBox="0 0 22 16"><path d="M2 2.2v11.6L11.4 8z"/><path d="M10.6 2.2v11.6L19.4 8z"/><rect x="18.6" y="2.4" width="2.4" height="11.2" rx=".6"/></svg>
+          </div>
+          <div class="sym s" data-key="pp">
+            <svg viewBox="0 0 24 16"><path d="M2.6 2.2v11.6L11.6 8z"/><rect x="13.6" y="2.2" width="3" height="11.6" rx=".8"/><rect x="18.8" y="2.2" width="3" height="11.6" rx=".8"/></svg>
+          </div>
+        </div>
+
+      </div>
+    </div>
+    <div class="cap">390 × 844 · 铺满整页的 iPod Classic · 无字标无微印 · 拖动转环或点击四向键</div>
+  </section>
+
+  <!-- ======================= 说明面板 ======================= -->
+  <aside class="panel">
+    <div class="kick">PLAYER · REDESIGN / iPod CLASSIC</div>
+    <h1>一整块玻璃，一只转盘</h1>
+    <p class="lead">把播放页做成贴脸的 iPod Classic：放大的黑玻璃屏是内容区，聚碳酸酯机身与 Click Wheel 是控制区。去掉舞台、外壳、字标与留白，<b>屏幕和转盘共用一条中轴</b>——手指永远落在同一个圆上，所有操作回到「转环 + 四向键」。</p>
+
+    <div class="ctl">
+      <div class="ctl-row">
+        <span class="ctl-k">屏幕</span>
+        <div class="seg" id="segScr">
+          <button type="button" data-scr="menu">主菜单</button>
+          <button type="button" data-scr="nowplaying" class="on">正在播放</button>
+          <button type="button" data-scr="flow">封面流</button>
+          <button type="button" data-scr="lyrics">歌词</button>
+          <button type="button" data-scr="queue">队列</button>
+        </div>
+      </div>
+      <div class="ctl-row">
+        <span class="ctl-k">机身</span>
+        <div class="seg" id="segSkin">
+          <button type="button" data-skin="white" class="on">白 · Polycarbonate</button>
+          <button type="button" data-skin="dark">黑 · 30GB</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="cols">
+      <div class="blk">
+        <div class="blk-h">怎么玩</div>
+        <ul class="how">
+          <li><b>转动环</b><span>正在播放 / 歌词：寻轨，扇区变蓝</span></li>
+          <li><b>转动环</b><span>菜单 / 队列 / 封面流：移动选中项</span></li>
+          <li><b>中心键</b><span>确认；正在播放 ⇄ 歌词</span></li>
+          <li><b>MENU</b><span>返回上一级；主菜单再按切换机身</span></li>
+          <li><b>◀◀ ▶▶</b><span>短按切歌；长按 0.5s 连续快进退</span></li>
+          <li><b>播放键</b><span>播放 / 暂停（空格）</span></li>
+          <li><b>键盘</b><span>← → 转环 · ↑ ↓ 选行 · Enter · Esc</span></li>
+        </ul>
+      </div>
+
+      <div class="blk">
+        <div class="blk-h">几何<em>390 × 844 铺满</em></div>
+        <table class="tbl">
+          <tr><td>玻璃屏</td><td>374 × 412</td></tr>
+          <tr><td>转盘 / 环宽</td><td>⌀276 / 79</td></tr>
+          <tr><td>中心键</td><td>⌀118</td></tr>
+          <tr><td>屏 → 盘</td><td>60</td></tr>
+          <tr><td>行高 菜单/队列/流</td><td>40 / 34 / 30</td></tr>
+          <tr><td>符号所在半径</td><td>r = 98</td></tr>
+        </table>
+        <div class="blk-h" style="margin-top:15px">色<em>白 / 黑双机身</em></div>
+        <div class="sw">
+          <span class="sw-i"><i style="background:#F4F2ED"></i>机身白</span>
+          <span class="sw-i"><i style="background:#212125"></i>机身黑</span>
+          <span class="sw-i"><i style="background:#050507"></i>玻璃</span>
+          <span class="sw-i"><i style="background:#4A90D9"></i>iPod 蓝</span>
+          <span class="sw-i"><i style="background:linear-gradient(180deg,#5AA9E6,#2F6DB5)"></i>选中条</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="motion">
+      <div class="blk-h">字与动效</div>
+      <div class="mgrid">
+        <div><b>20 / 14 / 12 / 11</b><span>曲名 Bold · 歌手 · 专辑 · 时间</span></div>
+        <div><b>21 + 2px 蓝线</b><span>歌词当前行；上下文 12.5</span></div>
+        <div><b>180ms</b><span>切屏：横移 14 + 淡入</span></div>
+        <div><b>220ms</b><span>切歌：封面 scale .94 → 1</span></div>
+        <div><b>0ms</b><span>扇区跟手；松手 160ms 淡出</span></div>
+        <div><b>650ms</b><span>寻轨停留后自动复位</span></div>
+      </div>
+    </div>
+
+    <div class="foot">HTML 交互原型 · 设计交付，未改动 ArkTS 代码　·　落地：新增 <code>IpodPlayerView</code> / <code>IpodWheel</code> / <code>IpodScreen</code>，复用 <code>MusicPlayer</code> 与 <code>LyricsComponent</code> 的数据</div>
+  </aside>
+
+</div><!-- /app -->
+
+<!-- ======================= SVG 素材：图标 + 6 张封面 ======================= -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <!-- 小图标 -->
+    <symbol id="ico-play" viewBox="0 0 10 10"><path d="M1.6 1.1v7.8L9.2 5z"/></symbol>
+    <symbol id="ico-pause" viewBox="0 0 10 10"><rect x="1.6" y="1.3" width="2.5" height="7.4" rx=".6"/><rect x="5.9" y="1.3" width="2.5" height="7.4" rx=".6"/></symbol>
+    <symbol id="ico-scrub" viewBox="0 0 10 10"><path d="M4.2 1.5v7L.8 5z"/><path d="M5.8 1.5v7L9.2 5z"/></symbol>
+    <symbol id="ico-shuffle" viewBox="0 0 12 10">
+      <path d="M.7 2.4h2.6c.8 0 1.3.4 1.8 1l1.9 2.6c.4.6 1 1 1.7 1h1.4M.7 7.6h2.6c.8 0 1.3-.4 1.8-1l1.9-2.6c.4-.6 1-1 1.7-1h1.4" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M9.6 1.1L11.1 2.4 9.6 3.7M9.6 6.3L11.1 7.6 9.6 8.9" fill="none" stroke="currentColor" stroke-width="1.1" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+    <symbol id="ico-repeat" viewBox="0 0 13 10">
+      <path d="M2.2 2.2h6.9a2.2 2.2 0 0 1 2.2 2.2v.5M10.8 7.8H3.9a2.2 2.2 0 0 1-2.2-2.2v-.5" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/>
+      <path d="M9.7 1l2 1.2-2 1.2M3.3 6.6l-2 1.2 2 1.2" fill="none" stroke="currentColor" stroke-width="1.15" stroke-linecap="round" stroke-linejoin="round"/>
+    </symbol>
+
+    <!-- 封面 1 · 夜航星 -->
+    <symbol id="art1" viewBox="0 0 240 240">
+      <defs>
+        <linearGradient id="a1g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#061521"/><stop offset=".55" stop-color="#0D3245"/><stop offset="1" stop-color="#14455F"/></linearGradient>
+        <radialGradient id="a1h" cx=".68" cy=".27" r=".62"><stop offset="0" stop-color="#A9E4F2" stop-opacity=".8"/><stop offset=".45" stop-color="#3E8DA9" stop-opacity=".32"/><stop offset="1" stop-color="#0D3245" stop-opacity="0"/></radialGradient>
+        <linearGradient id="a1m" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#05131E"/><stop offset="1" stop-color="#0B2A3B"/></linearGradient>
+      </defs>
+      <rect width="240" height="240" fill="url(#a1g)"/>
+      <rect width="240" height="240" fill="url(#a1h)"/>
+      <circle cx="164" cy="66" r="62" fill="#BFE9F5" opacity=".06"/>
+      <circle cx="164" cy="66" r="42" fill="#BFE9F5" opacity=".13"/>
+      <circle cx="164" cy="66" r="27" fill="#EBF8FC" opacity=".95"/>
+      <g fill="#EAF7FB">
+        <circle cx="38" cy="44" r="1.5" opacity=".85"/><circle cx="82" cy="26" r="1.1" opacity=".7"/>
+        <circle cx="112" cy="58" r="1.3" opacity=".8"/><circle cx="206" cy="34" r="1.2" opacity=".65"/>
+        <circle cx="214" cy="96" r="1" opacity=".55"/><circle cx="24" cy="108" r="1" opacity=".5"/>
+        <circle cx="58" cy="88" r=".9" opacity=".55"/><circle cx="138" cy="24" r=".8" opacity=".6"/>
+        <circle cx="190" cy="130" r="1.1" opacity=".45"/><circle cx="130" cy="122" r=".8" opacity=".4"/>
+      </g>
+      <path d="M0 166 L52 128 L96 152 L150 112 L196 142 L240 122 L240 240 L0 240 Z" fill="url(#a1m)"/>
+      <path d="M0 194 L64 166 L132 188 L190 160 L240 180 L240 240 L0 240 Z" fill="#04101A" opacity=".88"/>
+      <path d="M150 112 L128 160 L158 152 L168 186 L182 240 L240 240 L240 126 Z" fill="#0A2233" opacity=".5"/>
+    </symbol>
+
+    <!-- 封面 2 · 水星记 -->
+    <symbol id="art2" viewBox="0 0 240 240">
+      <defs>
+        <radialGradient id="a2b" cx=".5" cy=".5" r=".74"><stop offset="0" stop-color="#1D191E"/><stop offset=".62" stop-color="#100E12"/><stop offset="1" stop-color="#07060A"/></radialGradient>
+        <radialGradient id="a2p" cx=".36" cy=".32" r=".8"><stop offset="0" stop-color="#FFD9A0"/><stop offset=".32" stop-color="#E89A54"/><stop offset=".68" stop-color="#A8552B"/><stop offset="1" stop-color="#3A1A10"/></radialGradient>
+      </defs>
+      <rect width="240" height="240" fill="url(#a2b)"/>
+      <g fill="#F2E7D8">
+        <circle cx="38" cy="42" r="1.3" opacity=".8"/><circle cx="206" cy="36" r="1" opacity=".6"/>
+        <circle cx="52" cy="184" r="1.1" opacity=".5"/><circle cx="198" cy="198" r="1.4" opacity=".7"/>
+        <circle cx="28" cy="118" r=".9" opacity=".5"/><circle cx="216" cy="118" r=".9" opacity=".45"/>
+        <circle cx="70" cy="196" r=".8" opacity=".45"/><circle cx="176" cy="20" r=".8" opacity=".5"/>
+      </g>
+      <ellipse cx="124" cy="118" rx="106" ry="30" transform="rotate(-18 124 118)" fill="none" stroke="#D9B98F" stroke-opacity=".30" stroke-width="1.3"/>
+      <circle cx="124" cy="114" r="58" fill="url(#a2p)"/>
+      <path d="M124 56a58 58 0 0 0 0 116 43 58 0 0 1 0-116z" fill="#33160D" opacity=".26"/>
+      <ellipse cx="104" cy="92" rx="22" ry="10" transform="rotate(-24 104 92)" fill="#FFF" opacity=".15"/>
+      <ellipse cx="124" cy="118" rx="106" ry="30" transform="rotate(-18 124 118)" fill="none" stroke="#0B0A0D" stroke-opacity=".6" stroke-width="2.4" stroke-dasharray="104 260" stroke-dashoffset="-86"/>
+    </symbol>
+
+    <!-- 封面 3 · 光年之外 -->
+    <symbol id="art3" viewBox="0 0 240 240">
+      <defs>
+        <linearGradient id="a3g" x1="0" y1="0" x2=".8" y2="1"><stop offset="0" stop-color="#0B0824"/><stop offset=".55" stop-color="#1E1348"/><stop offset="1" stop-color="#2C1A5E"/></linearGradient>
+        <radialGradient id="a3p" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#7A5AD6"/><stop offset=".6" stop-color="#2A1B5C"/><stop offset="1" stop-color="#120C2C"/></radialGradient>
+        <radialGradient id="a3s" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#FFF"/><stop offset=".16" stop-color="#D9C8FF"/><stop offset=".4" stop-color="#8E6BE8" stop-opacity=".45"/><stop offset="1" stop-color="#8E6BE8" stop-opacity="0"/></radialGradient>
+      </defs>
+      <rect width="240" height="240" fill="url(#a3g)"/>
+      <circle cx="60" cy="56" r="46" fill="url(#a3s)"/>
+      <circle cx="60" cy="56" r="3.4" fill="#FFF"/>
+      <path d="M20 56h80M60 16v80" stroke="#CBB9FF" stroke-opacity=".35" stroke-width="1"/>
+      <g fill="#EDE7FF">
+        <circle cx="112" cy="34" r="1.1" opacity=".8"/><circle cx="168" cy="52" r="1.3" opacity=".7"/>
+        <circle cx="198" cy="28" r=".9" opacity=".6"/><circle cx="146" cy="98" r="1" opacity=".6"/>
+        <circle cx="36" cy="120" r="1.1" opacity=".5"/><circle cx="214" cy="104" r=".9" opacity=".5"/>
+        <circle cx="92" cy="76" r=".8" opacity=".5"/>
+      </g>
+      <circle cx="186" cy="216" r="118" fill="url(#a3p)"/>
+      <path d="M74 178A118 118 0 0 1 210 102" fill="none" stroke="#B79BFF" stroke-width="2.4" stroke-linecap="round" opacity=".85"/>
+    </symbol>
+
+    <!-- 封面 4 · 像风一样 -->
+    <symbol id="art4" viewBox="0 0 240 240">
+      <defs>
+        <linearGradient id="a4g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#F7EBE0"/><stop offset=".55" stop-color="#ECD7C9"/><stop offset="1" stop-color="#DDBDAD"/></linearGradient>
+      </defs>
+      <rect width="240" height="240" fill="url(#a4g)"/>
+      <circle cx="178" cy="62" r="42" fill="#E08A5F" opacity=".13"/>
+      <circle cx="178" cy="62" r="26" fill="#E08A5F"/>
+      <g fill="none" stroke-linecap="round">
+        <path d="M-8 112 C 48 84, 92 140, 150 118 S 226 92, 252 108" stroke="#B3786E" stroke-width="2.3" opacity=".88"/>
+        <path d="M-8 142 C 56 116, 104 172, 158 150 S 224 128, 250 140" stroke="#A26C78" stroke-width="1.6" opacity=".72"/>
+        <path d="M-8 174 C 50 150, 96 198, 148 180 S 216 160, 252 172" stroke="#C08E7C" stroke-width="2.7" opacity=".55"/>
+        <path d="M-8 86 C 36 66, 74 102, 116 88 S 168 66, 196 78" stroke="#B3786E" stroke-width="1.3" opacity=".45"/>
+      </g>
+      <circle cx="62" cy="60" r="2.2" fill="#B3786E" opacity=".5"/>
+    </symbol>
+
+    <!-- 封面 5 · 海底 -->
+    <symbol id="art5" viewBox="0 0 240 240">
+      <defs>
+        <linearGradient id="a5g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0F4A5D"/><stop offset=".42" stop-color="#082E40"/><stop offset="1" stop-color="#03101A"/></linearGradient>
+        <linearGradient id="a5r" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#BFF0F5" stop-opacity=".36"/><stop offset="1" stop-color="#BFF0F5" stop-opacity="0"/></linearGradient>
+      </defs>
+      <rect width="240" height="240" fill="url(#a5g)"/>
+      <polygon points="70,0 118,0 176,190 96,190" fill="url(#a5r)" opacity=".55"/>
+      <polygon points="140,0 162,0 224,170 190,176" fill="url(#a5r)" opacity=".35"/>
+      <polygon points="22,0 42,0 76,150 40,160" fill="url(#a5r)" opacity=".28"/>
+      <g fill="none" stroke="#CFEFF4">
+        <circle cx="176" cy="74" r="5" stroke-opacity=".55"/><circle cx="154" cy="98" r="3" stroke-opacity=".45"/>
+        <circle cx="190" cy="118" r="7.5" stroke-opacity=".3"/><circle cx="58" cy="112" r="4" stroke-opacity=".4"/>
+        <circle cx="76" cy="152" r="2.4" stroke-opacity=".35"/><circle cx="140" cy="62" r="2.2" stroke-opacity=".5"/>
+        <circle cx="168" cy="156" r="2.8" stroke-opacity=".3"/>
+      </g>
+      <path d="M0 206 C 36 188, 70 214, 108 200 S 186 190, 240 208 L240 240 L0 240 Z" fill="#020A12"/>
+      <path d="M0 220 C 44 206, 84 226, 128 214 S 198 208, 240 222 L240 240 L0 240 Z" fill="#01060B"/>
+    </symbol>
+
+    <!-- 封面 6 · 溯 -->
+    <symbol id="art6" viewBox="0 0 240 240">
+      <defs>
+        <linearGradient id="a6g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#12233A"/><stop offset=".55" stop-color="#1D3A58"/><stop offset="1" stop-color="#2E5378"/></linearGradient>
+      </defs>
+      <rect width="240" height="240" fill="url(#a6g)"/>
+      <g fill="none" stroke="#E7EEF5">
+        <circle cx="132" cy="112" r="24" stroke-opacity=".92" stroke-width="1.6"/>
+        <circle cx="132" cy="112" r="48" stroke-opacity=".52" stroke-width="1.4"/>
+        <circle cx="132" cy="112" r="74" stroke-opacity=".34" stroke-width="1.3"/>
+        <circle cx="132" cy="112" r="100" stroke-opacity=".2" stroke-width="1.2"/>
+        <circle cx="132" cy="112" r="128" stroke-opacity=".12" stroke-width="1.1"/>
+      </g>
+      <circle cx="132" cy="112" r="9" fill="#F2E9DC"/>
+      <path d="M0 200 C 48 178, 92 206, 140 190 S 206 178, 240 196 L240 240 L0 240Z" fill="#0C1A2B" opacity=".7"/>
+    </symbol>
+  </defs>
+</svg>
+
+<script>
+(function () {
+  'use strict';
+
+  /* ======================= 数据 ======================= */
+  const TRACKS = [
+    { t: '夜航星', a: '不才', al: '夜航星', d: 252, art: 'art1', lrc: [
+      [0, '在无边黑夜的尽头'], [16, '有一颗星在等你'], [38, '穿过无声的宇宙'], [62, '把名字写进星图'],
+      [88, '夜航星 请带我走'], [118, '越过漫长的沉默'], [150, '直到天亮以后'], [184, '我还站在这里'],
+      [214, '等一颗星落进眼里'], [238, '夜航星 晚安']
+    ] },
+    { t: '水星记', a: '郭顶', al: '飞行器的执行周期', d: 276, art: 'art2', lrc: [
+      [0, '着迷于你眼睛'], [20, '银河有迹可循'], [44, '穿过时间的缝隙'], [70, '它依然真实地吸引我轨迹'],
+      [102, '等到看你银色满际'], [130, '等到分不清季节更替'], [162, '才敢说沉溺'], [196, '还要多远才能进入你的心'],
+      [226, '还要多久才能和你接近'], [252, '咫尺远近却无法靠近的那个人']
+    ] },
+    { t: '光年之外', a: '邓紫棋', al: '光年之外', d: 235, art: 'art3', lrc: [
+      [0, '感受停在我发端的指尖'], [18, '如何瞬间 冻结时间'], [40, '记住望着我坚定的双眼'], [62, '也许已经 没有明天'],
+      [86, '面对浩瀚的星海'], [108, '我们微小得像尘埃'], [130, '漂浮在一片无奈'], [156, '缘分让我们相遇乱世以外'],
+      [184, '命运却要我们危难中相爱'], [214, '也许未来遥远在光年之外']
+    ] },
+    { t: '像风一样', a: '薛之谦', al: '渡', d: 245, art: 'art4', lrc: [
+      [0, '我等的模样好不具象'], [20, '用皮肤感受你的流向'], [44, '你竟然能做到带走阳光'], [70, '我一味的跟随 过了量'],
+      [98, '像风一样'], [116, '你靠近云都下降'], [140, '你卷起千层海浪'], [166, '我躲也不躲往里闯'],
+      [192, '你不就像风一样'], [220, '侵略时沙沙作响']
+    ] },
+    { t: '海底', a: '一支榴莲', al: '海底', d: 256, art: 'art5', lrc: [
+      [0, '散落的月光穿过了云'], [20, '躲着人群 铺成大海的鳞'], [46, '海浪打湿白裙'], [68, '试图推你回去'],
+      [92, '海浪清洗血迹'], [116, '妄想温暖你'], [142, '往海的深处听'], [170, '谁的哀鸣在指引'],
+      [198, '灵魂没入寂静'], [226, '无人将你吵醒']
+    ] },
+    { t: '溯', a: 'CORSAK / 马吟吟', al: '溯 Reverse', d: 260, art: 'art6', lrc: [
+      [0, '总想要透过你眼睛'], [22, '去找寻最原始的野性'], [48, '没想到最后却闯进'], [76, '一整座 森林的宁静'],
+      [104, '你呼吸 蓝丝绒包裹身体'], [132, '和海洋的哼鸣'], [160, '我永远不愿醒'], [190, '我可以 躲进你的身体'],
+      [220, '进入温暖的你']
+    ] }
+  ];
+  const M_ACTS = ['nowplaying', 'flow', 'lyrics', 'queue', 'shuffle', 'repeat'];
+  const SEEK_REV = 80;            // 转满一圈 = 80 秒
+  const $ = function (s, r) { return (r || document).querySelector(s); };
+  const $$ = function (s, r) { return Array.prototype.slice.call((r || document).querySelectorAll(s)); };
+
+  const state = {
+    idx: 0, pos: 84, playing: true, screen: 'nowplaying',
+    mSel: 0, qSel: 0, fIdx: 0,
+    shuffle: false, repeat: 'all',
+    scrubbing: false, scrubBase: 84, carry: 0
+  };
+
+  const phone = $('#phone');
+  const wheel = $('#wheel');
+  const sector = $('#sector');
+  const npProg = $('#npProg');
+  const npFill = $('#npFill');
+  const npCur = $('#npCur');
+  const npRem = $('#npRem');
+  const npArt = $('#npArt');
+  const npArtUse = $('#npArtUse');
+  const npTitle = $('#npTitle');
+  const npArtist = $('#npArtist');
+  const npAlbum = $('#npAlbum');
+  const npL = $('#npL');
+  const npHead = $('#npHead');
+  const npIcoUse = $('#npIcoUse');
+  const lrcBox = $('#lrcBox');
+  const lrcPrev = $('#lrcPrev');
+  const lrcCur = $('#lrcCur');
+  const lrcNext = $('#lrcNext');
+  const lrcHead = $('#lrcHead');
+  const qList = $('#qList');
+  const qHead = $('#qHead');
+  const cfInner = $('#cfInner');
+  const cfList = $('#cfList');
+  const cfTitle = $('#cfTitle');
+  const cfArtist = $('#cfArtist');
+  const menuRows = $$('#menuList .m-row');
+
+  let lrcIdx = -1;
+  let sectorTimer = 0;
+  let scrubTimer = 0;
+
+  /* ======================= 工具 ======================= */
+  function clamp(v, a, b) { return v < a ? a : (v > b ? b : v); }
+  function pad2(n) { return n < 10 ? '0' + n : '' + n; }
+  function fmt(sec) {
+    sec = Math.max(0, Math.round(sec));
+    const m = Math.floor(sec / 60);
+    return m + ':' + pad2(sec % 60);
+  }
+  function el(tag, cls, txt) {
+    const n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (txt !== undefined) n.textContent = txt;
+    return n;
+  }
+
+  /* ======================= 封面流 DOM（一次建好） ======================= */
+  const cfItems = TRACKS.map(function (tr, i) {
+    const it = el('div', 'cf-item');
+    const art = el('div', 'cf-art');
+    const mkSvg = function () {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 240 240');
+      const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+      use.setAttribute('href', '#' + tr.art);
+      svg.appendChild(use);
+      return svg;
+    };
+    art.appendChild(mkSvg());
+    it.appendChild(art);
+    const refl = el('div', 'cf-reflect');
+    refl.appendChild(mkSvg());
+    it.appendChild(refl);
+    it.addEventListener('click', function () {
+      if (state.fIdx !== i) { state.fIdx = i; renderFlow(); }
+    });
+    cfInner.appendChild(it);
+    return it;
+  });
+
+  /* ======================= 渲染：正在播放 / 歌词 ======================= */
+  function renderProgress() {
+    const tr = TRACKS[state.idx];
+    npFill.style.width = clamp(state.pos / tr.d * 100, 0, 100).toFixed(2) + '%';
+    npCur.textContent = fmt(state.pos);
+    npRem.textContent = '-' + fmt(tr.d - state.pos);
+  }
+
+  function updateLyric(force) {
+    const tr = TRACKS[state.idx];
+    let i = 0;
+    for (let k = 0; k < tr.lrc.length; k++) {
+      if (tr.lrc[k][0] <= state.pos) i = k;
+    }
+    if (i === lrcIdx && !force) return;
+    lrcIdx = i;
+    lrcPrev.textContent = tr.lrc[i - 1] ? tr.lrc[i - 1][1] : '';
+    lrcCur.textContent = tr.lrc[i][1];
+    lrcNext.textContent = tr.lrc[i + 1] ? tr.lrc[i + 1][1] : '♪';
+    lrcBox.classList.remove('swap');
+    void lrcBox.offsetWidth;
+    lrcBox.classList.add('swap');
+  }
+
+  function updateHeader() {
+    npIcoUse.setAttribute('href', state.scrubbing ? '#ico-scrub' : (state.playing ? '#ico-play' : '#ico-pause'));
+    npHead.textContent = state.scrubbing ? '寻轨' : '正在播放';
+    npL.classList.toggle('scrub', state.scrubbing);
+    lrcHead.textContent = state.scrubbing ? '寻轨中' : ('歌词 · ' + TRACKS[state.idx].t);
+  }
+
+  function updateSbarIcons() {
+    $$('.sb-shuf').forEach(function (n) { n.classList.toggle('off', !state.shuffle); });
+    $$('.sb-rep').forEach(function (n) { n.classList.toggle('off', state.repeat === 'off'); });
+  }
+
+  function updateMenuSubs() {
+    $('#mSub0').textContent = TRACKS[state.idx].t;
+    $('#mSub3').textContent = TRACKS.length + ' 首';
+    $('#mSub4').textContent = state.shuffle ? '开' : '关';
+    $('#mSub5').textContent = state.repeat === 'off' ? '关' : (state.repeat === 'all' ? '全部' : '单曲');
+  }
+
+  function updateTrackUI(animate) {
+    const tr = TRACKS[state.idx];
+    npArtUse.setAttribute('href', '#' + tr.art);
+    npTitle.textContent = tr.t;
+    npArtist.textContent = tr.a;
+    npAlbum.textContent = '《' + tr.al + '》';
+    if (animate) {
+      npArt.classList.remove('swap');
+      void npArt.offsetWidth;
+      npArt.classList.add('swap');
+    }
+    renderProgress();
+    updateLyric(true);
+    updateMenuSubs();
+    updateHeader();
+    if (state.screen === 'flow') renderFlow();
+    if (state.screen === 'queue') renderQueue();
+  }
+
+  /* ======================= 渲染：菜单 / 队列 / 封面流 ======================= */
+  function renderMenu() {
+    menuRows.forEach(function (r, i) { r.classList.toggle('on', i === state.mSel); });
+  }
+
+  function renderQueue() {
+    const n = TRACKS.length;
+    const rows = 9;
+    let start = clamp(state.qSel - 4, 0, Math.max(0, n - rows));
+    qList.textContent = '';
+    for (let i = start; i < Math.min(n, start + rows); i++) {
+      const tr = TRACKS[i];
+      const row = el('div', 'q-row' + (i === state.qSel ? ' on' : ''));
+      row.appendChild(el('span', 'n', pad2(i + 1)));
+      const tt = el('span', 't');
+      if (i === state.idx && i !== state.qSel) tt.appendChild(el('i', 'cur', '♪'));
+      tt.appendChild(document.createTextNode(tr.t));
+      row.appendChild(tt);
+      row.appendChild(el('span', 'd', fmt(tr.d)));
+      (function (idx) {
+        row.addEventListener('click', function () { state.qSel = idx; renderQueue(); });
+      })(i);
+      qList.appendChild(row);
+    }
+    qHead.textContent = '播放队列 · ' + pad2(state.qSel + 1) + ' / ' + pad2(n);
+  }
+
+  function renderFlow() {
+    cfItems.forEach(function (node, i) {
+      const d = i - state.fIdx;
+      const ad = Math.abs(d);
+      if (ad > 2) {
+        node.style.opacity = '0';
+        node.style.zIndex = '0';
+        node.style.pointerEvents = 'none';
+        return;
+      }
+      node.style.pointerEvents = 'auto';
+      node.style.opacity = ad === 0 ? '1' : (ad === 1 ? '0.84' : '0.36');
+      node.style.zIndex = String(10 - ad);
+      node.style.transform =
+        'translateX(' + (d * 92) + 'px) translateZ(' + (-ad * 86) + 'px) rotateY(' + (d * -56) + 'deg) scale(' + (1 - ad * 0.05) + ')';
+    });
+    const tr = TRACKS[state.fIdx];
+    cfTitle.textContent = tr.t;
+    cfArtist.textContent = ' — ' + tr.a + ' · 《' + tr.al + '》';
+    renderFlowList();
+  }
+
+  function renderFlowList() {
+    const n = TRACKS.length;
+    const rows = 6;
+    let start = clamp(state.fIdx - 2, 0, Math.max(0, n - rows));
+    cfList.textContent = '';
+    for (let i = start; i < Math.min(n, start + rows); i++) {
+      const tr = TRACKS[i];
+      const row = el('div', 'fl-row' + (i === state.fIdx ? ' on' : ''));
+      row.appendChild(el('span', 'n', pad2(i + 1)));
+      row.appendChild(el('span', 't', tr.t));
+      row.appendChild(el('span', 'd', fmt(tr.d)));
+      (function (idx) {
+        row.addEventListener('click', function () {
+          if (state.fIdx !== idx) { state.fIdx = idx; renderFlow(); }
+        });
+      })(i);
+      cfList.appendChild(row);
+    }
+  }
+
+  /* ======================= 屏幕切换 / 机身 ======================= */
+  function showScr(name) {
+    state.screen = name;
+    if (name === 'queue') state.qSel = state.idx;
+    if (name === 'flow') state.fIdx = state.idx;
+    $$('.scr').forEach(function (s) { s.classList.toggle('on', s.dataset.scr === name); });
+    $$('#segScr button').forEach(function (b) { b.classList.toggle('on', b.dataset.scr === name); });
+    if (name === 'menu') renderMenu();
+    if (name === 'queue') renderQueue();
+    if (name === 'flow') renderFlow();
+    if (name === 'lyrics') updateLyric(true);
+    updateHeader();
+  }
+
+  function setSkin(kind) {
+    phone.classList.toggle('dark', kind === 'dark');
+    $$('#segSkin button').forEach(function (b) { b.classList.toggle('on', b.dataset.skin === kind); });
+  }
+  function toggleSkin() {
+    setSkin(phone.classList.contains('dark') ? 'white' : 'dark');
+  }
+
+  /* ======================= 播放控制 ======================= */
+  function playTrack(i) {
+    state.idx = i;
+    state.pos = 0;
+    state.playing = true;
+    updateTrackUI(true);
+    updateHeader();
+  }
+
+  function nextTrack(auto) {
+    const n = TRACKS.length;
+    if (auto) {
+      if (state.repeat === 'one') {
+        state.pos = 0; renderProgress(); updateLyric(true);
+        return;
+      }
+      if (state.idx === n - 1 && state.repeat === 'off') {
+        state.playing = false;
+        state.pos = TRACKS[state.idx].d;
+        renderProgress(); updateHeader();
+        return;
+      }
+    }
+    let ni;
+    if (state.shuffle && n > 1) {
+      do { ni = Math.floor(Math.random() * n); } while (ni === state.idx);
+    } else {
+      ni = (state.idx + 1) % n;
+    }
+    playTrack(ni);
+  }
+
+  function prevTrack() {
+    const n = TRACKS.length;
+    if (state.pos > 3) { state.pos = 0; renderProgress(); updateLyric(); return; }
+    playTrack((state.idx - 1 + n) % n);
+  }
+
+  function onPrev() { prevTrack(); }
+
+  function onNext() { nextTrack(false); }
+
+  function onPlayPause() {
+    if (state.playing) {
+      state.playing = false;
+      updateHeader();
+      return;
+    }
+    const tr = TRACKS[state.idx];
+    if (state.pos >= tr.d) state.pos = 0;
+    state.playing = true;
+    updateHeader();
+  }
+
+  function activateMenu() {
+    const act = M_ACTS[state.mSel];
+    if (act === 'nowplaying') { showScr('nowplaying'); }
+    else if (act === 'flow') { showScr('flow'); }
+    else if (act === 'lyrics') { showScr('lyrics'); }
+    else if (act === 'queue') { showScr('queue'); }
+    else if (act === 'shuffle') { state.shuffle = !state.shuffle; updateMenuSubs(); updateSbarIcons(); }
+    else if (act === 'repeat') {
+      state.repeat = state.repeat === 'off' ? 'all' : (state.repeat === 'all' ? 'one' : 'off');
+      updateMenuSubs(); updateSbarIcons();
+    }
+  }
+
+  function onSelect() {
+    const scr = state.screen;
+    if (scr === 'menu') { activateMenu(); return; }
+    if (scr === 'nowplaying') { showScr('lyrics'); return; }
+    if (scr === 'lyrics') { showScr('nowplaying'); return; }
+    if (scr === 'flow') { const i = state.fIdx; playTrack(i); showScr('nowplaying'); return; }
+    if (scr === 'queue') { const i = state.qSel; playTrack(i); showScr('nowplaying'); return; }
+  }
+
+  function onMenu() {
+    if (state.screen === 'menu') { toggleSkin(); return; }
+    const map = { nowplaying: 0, flow: 1, lyrics: 2, queue: 3 };
+    if (map[state.screen] !== undefined) state.mSel = map[state.screen];
+    showScr('menu');
+  }
+
+  /* ======================= 滚轮手势 ======================= */
+  let drag = null;
+  let lastAng = 90;
+
+  function angleOf(e) {
+    const r = wheel.getBoundingClientRect();
+    const cx = r.left + r.width / 2;
+    const cy = r.top + r.height / 2;
+    const dx = e.clientX - cx;
+    const dy = e.clientY - cy;
+    return {
+      ang: (Math.atan2(dx, -dy) * 180 / Math.PI + 360) % 360,
+      dist: Math.sqrt(dx * dx + dy * dy),
+      r: r.width / 2
+    };
+  }
+
+  function keyAt(ang, dist, r) {
+    if (dist < r * 0.50 || dist > r * 1.06) return null;
+    const cands = [['menu', 0], ['next', 90], ['pp', 180], ['prev', 270]];
+    for (let i = 0; i < cands.length; i++) {
+      let d = Math.abs(ang - cands[i][1]);
+      if (d > 180) d = 360 - d;
+      if (d <= 34) return cands[i][0];
+    }
+    return null;
+  }
+
+  function markSym(key, on) {
+    $$('.sym').forEach(function (s) { s.classList.remove('press'); });
+    if (key && on) {
+      const n = $('.sym[data-key="' + key + '"]');
+      if (n) n.classList.add('press');
+    }
+  }
+
+  function showSector(ang, blue) {
+    const c1 = blue ? 'rgba(96,176,240,.98)' : 'rgba(255,255,255,.98)';
+    const c2 = blue ? 'rgba(74,144,217,.46)' : 'rgba(255,255,255,.42)';
+    sector.style.background =
+      'conic-gradient(from ' + (ang - 15) + 'deg, rgba(0,0,0,0) 0deg, ' + c1 + ' 14deg, ' + c2 + ' 24deg, rgba(0,0,0,0) 38deg)';
+    sector.style.opacity = '1';
+  }
+
+  function hideSector(delay) {
+    clearTimeout(sectorTimer);
+    if (!delay) { sector.style.opacity = '0'; return; }
+    sectorTimer = setTimeout(function () { sector.style.opacity = '0'; }, delay);
+  }
+
+  function startRotate() {
+    state.carry = 0;
+    if (state.screen === 'nowplaying' || state.screen === 'lyrics') {
+      state.scrubbing = true;
+      state.scrubBase = state.pos;
+      clearTimeout(scrubTimer);
+      npProg.classList.add('scrubbing');
+      updateHeader();
+    }
+  }
+
+  function endScrub() {
+    if (!state.scrubbing) return;
+    state.scrubbing = false;
+    npProg.classList.remove('scrubbing');
+    updateHeader();
+    hideSector(140);
+  }
+
+  function stepSel(scr, dir) {
+    const n = TRACKS.length;
+    if (scr === 'menu') {
+      state.mSel = (state.mSel + dir + M_ACTS.length) % M_ACTS.length;
+      renderMenu();
+    } else if (scr === 'queue') {
+      state.qSel = (state.qSel + dir + n) % n;
+      renderQueue();
+    } else if (scr === 'flow') {
+      state.fIdx = (state.fIdx + dir + n) % n;
+      renderFlow();
+    }
+  }
+
+  function applyRotate(da, totalDeg) {
+    const scr = state.screen;
+    if (scr === 'nowplaying' || scr === 'lyrics') {
+      const tr = TRACKS[state.idx];
+      state.pos = clamp(state.scrubBase + totalDeg / 360 * SEEK_REV, 0, tr.d);
+      renderProgress();
+      updateLyric();
+      return;
+    }
+    state.carry += da;
+    const step = scr === 'flow' ? 26 : 19;
+    while (state.carry >= step) { state.carry -= step; stepSel(scr, 1); }
+    while (state.carry <= -step) { state.carry += step; stepSel(scr, -1); }
+  }
+
+  function startHoldSeek(key) {
+    if (!drag || drag.moved || drag.holding) return;
+    drag.holding = true;
+    markSym(null, false);
+    drag.holdInt = setInterval(function () {
+      const tr = TRACKS[state.idx];
+      state.pos = clamp(state.pos + (key === 'next' ? 2 : -2), 0, tr.d);
+      renderProgress();
+      updateLyric();
+    }, 100);
+  }
+
+  wheel.addEventListener('pointerdown', function (e) {
+    if (e.target && e.target.closest && e.target.closest('.center')) return;
+    const a = angleOf(e);
+    const key = keyAt(a.ang, a.dist, a.r);
+    drag = {
+      id: e.pointerId, last: a.ang, total: 0, baseTotal: 0, lastEff: 0, moved: false,
+      key: key, holdTimer: 0, holdInt: 0, holding: false
+    };
+    try { wheel.setPointerCapture(e.pointerId); } catch (err) { /* 合成事件无捕获 */ }
+    wheel.classList.add('grabbing');
+    if (key) markSym(key, true);
+    if (key === 'prev' || key === 'next') {
+      drag.holdTimer = setTimeout(function () { startHoldSeek(key); }, 450);
+    }
+    e.preventDefault();
+  });
+
+  wheel.addEventListener('pointermove', function (e) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const a = angleOf(e);
+    let da = a.ang - drag.last;
+    if (da > 180) da -= 360; else if (da < -180) da += 360;
+    drag.last = a.ang;
+    if (drag.holding) return;
+    drag.total += da;
+    if (!drag.moved) {
+      if (Math.abs(drag.total) <= 4.5) return;
+      drag.moved = true;
+      drag.baseTotal = drag.total - da;
+      clearTimeout(drag.holdTimer);
+      markSym(null, false);
+      startRotate();
+    }
+    lastAng = a.ang;
+    const eff = drag.total - drag.baseTotal;
+    applyRotate(eff - drag.lastEff, drag.total);
+    drag.lastEff = eff;
+    showSector(a.ang, state.scrubbing);
+  });
+
+  function finishDrag(e, cancel) {
+    if (!drag || e.pointerId !== drag.id) return;
+    const d = drag;
+    drag = null;
+    wheel.classList.remove('grabbing');
+    clearTimeout(d.holdTimer);
+    if (d.holdInt) clearInterval(d.holdInt);
+    markSym(null, false);
+    if (cancel) { hideSector(120); return; }
+    if (d.holding) return;
+    if (d.moved) {
+      if (state.scrubbing) {
+        clearTimeout(scrubTimer);
+        scrubTimer = setTimeout(endScrub, 650);
+      } else {
+        hideSector(160);
+      }
+      return;
+    }
+    if (d.key) pressKey(d.key);
+  }
+
+  wheel.addEventListener('pointerup', function (e) { finishDrag(e, false); });
+  wheel.addEventListener('pointercancel', function (e) { finishDrag(e, true); });
+
+  function pressKey(k) {
+    if (k === 'menu') onMenu();
+    else if (k === 'select') onSelect();
+    else if (k === 'prev') onPrev();
+    else if (k === 'next') onNext();
+    else if (k === 'pp') onPlayPause();
+  }
+
+  /* ======================= 键盘 ======================= */
+  function keyRotate(dir) {
+    const scr = state.screen;
+    if (scr === 'nowplaying' || scr === 'lyrics') {
+      const tr = TRACKS[state.idx];
+      if (!state.scrubbing) {
+        state.scrubbing = true;
+        state.scrubBase = state.pos;
+        npProg.classList.add('scrubbing');
+      }
+      state.pos = clamp(state.pos + dir * 8, 0, tr.d);
+      renderProgress();
+      updateLyric();
+      updateHeader();
+      showSector(dir > 0 ? 90 : 270, true);
+      hideSector(380);
+      clearTimeout(scrubTimer);
+      scrubTimer = setTimeout(endScrub, 800);
+    } else {
+      stepSel(scr, dir);
+      showSector(dir > 0 ? 90 : 270, false);
+      hideSector(360);
+    }
+  }
+
+  function keyList(dir) {
+    const scr = state.screen;
+    if (scr === 'menu' || scr === 'queue' || scr === 'flow') {
+      stepSel(scr, dir);
+      showSector(dir > 0 ? 90 : 270, false);
+      hideSector(360);
+    } else {
+      keyRotate(dir);
+    }
+  }
+
+  window.addEventListener('keydown', function (e) {
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+    const k = e.key;
+    if (k === 'ArrowLeft') { keyRotate(-1); e.preventDefault(); }
+    else if (k === 'ArrowRight') { keyRotate(1); e.preventDefault(); }
+    else if (k === 'ArrowUp') { keyList(-1); e.preventDefault(); }
+    else if (k === 'ArrowDown') { keyList(1); e.preventDefault(); }
+    else if (k === 'Enter') { onSelect(); e.preventDefault(); }
+    else if (k === 'Escape' || k === 'Backspace') { onMenu(); e.preventDefault(); }
+    else if (k === ' ') { onPlayPause(); e.preventDefault(); }
+  });
+
+  /* ======================= 面板 / 按钮 / 点击 ======================= */
+  $('#btnSelect').addEventListener('click', function () { onSelect(); });
+
+  menuRows.forEach(function (row, i) {
+    row.addEventListener('click', function () {
+      state.mSel = i;
+      renderMenu();
+      activateMenu();
+    });
+  });
+
+  $$('#segScr button').forEach(function (b) {
+    b.addEventListener('click', function () { showScr(b.dataset.scr); });
+  });
+  $$('#segSkin button').forEach(function (b) {
+    b.addEventListener('click', function () { setSkin(b.dataset.skin); });
+  });
+
+  /* ======================= 计时 ======================= */
+  setInterval(function () {
+    if (!state.playing) return;
+    const tr = TRACKS[state.idx];
+    state.pos += 0.25;
+    if (state.pos >= tr.d) {
+      nextTrack(true);
+    } else {
+      renderProgress();
+      updateLyric();
+    }
+  }, 250);
+
+  /* ======================= 启动 ======================= */
+  const Q = new URLSearchParams(location.search);
+  const initScr = Q.get('s');
+  if (Q.get('skin') === 'dark') setSkin('dark');
+  updateSbarIcons();
+  updateMenuSubs();
+  updateTrackUI(false);
+  showScr(['menu', 'nowplaying', 'flow', 'lyrics', 'queue'].indexOf(initScr) >= 0 ? initScr : 'nowplaying');
+
+  /* ======================= 自检（?selftest=1） ======================= */
+  if (Q.has('selftest')) {
+    const out = [];
+    const add = function (name, cond) { out.push((cond ? 'PASS ' : 'FAIL ') + name); };
+    const sleep = function (ms) { return new Promise(function (r) { setTimeout(r, ms); }); };
+    const wp = function (ang, rad) {
+      const r = wheel.getBoundingClientRect();
+      const cx = r.left + r.width / 2;
+      const cy = r.top + r.height / 2;
+      const a = ang * Math.PI / 180;
+      return { clientX: cx + Math.sin(a) * rad, clientY: cy - Math.cos(a) * rad };
+    };
+    const fire = function (type, pt, id) {
+      wheel.dispatchEvent(new PointerEvent(type, {
+        bubbles: true, cancelable: true, clientX: pt.clientX, clientY: pt.clientY,
+        pointerId: id || 7, pointerType: 'mouse', isPrimary: true
+      }));
+    };
+    const rotate = function (fromDeg, toDeg, steps, rad) {
+      const r = rad || 91;
+      fire('pointerdown', wp(fromDeg, r));
+      for (let i = 1; i <= steps; i++) {
+        fire('pointermove', wp(fromDeg + (toDeg - fromDeg) * i / steps, r));
+      }
+      fire('pointerup', wp(toDeg, r));
+    };
+    const pressKeyAt = function (ang) {
+      fire('pointerdown', wp(ang, 91));
+      fire('pointerup', wp(ang, 91));
+    };
+
+    (async function () {
+      // 1. 正在播放：转环寻轨
+      showScr('nowplaying');
+      state.idx = 0; state.pos = 84; state.playing = false; state.scrubbing = false;
+      renderProgress(); updateLyric(true); updateHeader();
+      rotate(90, 270, 18);
+      add('scrub: +180deg -> +40s (pos ' + state.pos.toFixed(1) + ')', Math.abs(state.pos - 124) < 1.2);
+      add('scrub: class scrubbing on', npProg.classList.contains('scrubbing'));
+      await sleep(950);
+      add('scrub: auto reset after release', !state.scrubbing && !npProg.classList.contains('scrubbing'));
+
+      // 2. 主菜单：转环选行
+      state.mSel = 0;
+      showScr('menu');
+      rotate(90, 150, 8);
+      add('menu: +60deg -> 3 rows (mSel ' + state.mSel + ')', state.mSel === 3);
+      rotate(150, 110, 4);
+      add('menu: reverse -> back 2 rows (mSel ' + state.mSel + ')', state.mSel === 1);
+
+      // 3. MENU 键：主菜单按 = 切机身；子屏按 = 回主菜单
+      pressKeyAt(0);
+      add('menu key at root toggles skin (dark)', phone.classList.contains('dark'));
+      pressKeyAt(0);
+      add('menu key at root toggles skin back', !phone.classList.contains('dark'));
+      showScr('nowplaying');
+      pressKeyAt(0);
+      add('menu key from nowplaying -> menu', state.screen === 'menu' && state.mSel === 0);
+
+      // 4. 中心键：菜单选中封面流
+      state.mSel = 1; renderMenu();
+      $('#btnSelect').click();
+      add('select on menu[1] -> flow', state.screen === 'flow');
+      const f0 = state.fIdx;
+      rotate(90, 142, 6);
+      add('flow: +52deg -> next cover (fIdx ' + state.fIdx + ')', state.fIdx === (f0 + 2) % TRACKS.length);
+      const f1 = state.fIdx;
+      $('#btnSelect').click();
+      add('select in flow -> plays fIdx and nowplaying', state.screen === 'nowplaying' && state.idx === f1 && state.pos < 1);
+
+      // 5. 四向键：prev / next / playpause
+      state.idx = 0; state.pos = 0; state.playing = false; updateTrackUI(false); updateHeader();
+      pressKeyAt(270);
+      add('prev key -> last track (idx ' + state.idx + ')', state.idx === TRACKS.length - 1);
+      pressKeyAt(90);
+      add('next key -> wraps to 0 (idx ' + state.idx + ')', state.idx === 0);
+      state.playing = false; updateHeader();
+      pressKeyAt(180);
+      add('playpause key -> playing', state.playing === true);
+      pressKeyAt(180);
+      add('playpause key -> paused', state.playing === false);
+
+      // 6. 键盘
+      state.pos = 84; showScr('nowplaying'); updateHeader();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+      add('key ArrowRight scrubs +8s (' + state.pos.toFixed(1) + ')', Math.abs(state.pos - 92) < 0.6);
+      await sleep(1000);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      add('key Escape -> menu', state.screen === 'menu');
+
+      // 7. 队列：Select 播放选中项
+      state.idx = 0; showScr('queue');
+      add('queue: qSel synced to idx', state.qSel === 0);
+      state.qSel = 2; renderQueue();
+      $('#btnSelect').click();
+      add('queue select -> plays idx 2 & nowplaying', state.idx === 2 && state.screen === 'nowplaying');
+
+      // 8. 菜单开关：随机 / 重复
+      showScr('menu'); state.mSel = 4; $('#btnSelect').click();
+      add('shuffle toggled on', state.shuffle === true && $('#mSub4').textContent === '开');
+      state.mSel = 5; $('#btnSelect').click();
+      add('repeat all -> one', state.repeat === 'one' && $('#mSub5').textContent === '单曲');
+
+      // 9. 切歌后 UI 同步
+      state.idx = 0; playTrack(3);
+      add('playTrack(3): title/artist/album synced', npTitle.textContent === TRACKS[3].t && npArtist.textContent === TRACKS[3].a && npAlbum.textContent === '《' + TRACKS[3].al + '》');
+      add('playTrack(3): art href synced', npArtUse.getAttribute('href') === '#art4');
+
+      const pre = document.createElement('pre');
+      pre.id = 'testout';
+      pre.textContent = out.join('\n');
+      pre.style.cssText = 'position:fixed;left:-9999px;top:0';
+      document.body.appendChild(pre);
+      document.title = out.some(function (s) { return s.indexOf('FAIL') === 0; }) ? 'TEST-FAIL' : 'TEST-PASS';
+    })();
+  }
+})();
+</script>
+</body>
+</html>

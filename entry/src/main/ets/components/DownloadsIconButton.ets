@@ -21,36 +21,54 @@
 import { DownloadTask, DownloadStatus } from '../model/MusicModels';
 import { NavStackHolder } from '../service/NavStackHolder';
 import {
-  STORE_DOWNLOAD_TASKS,
-  STORE_THEME_ON,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE
-} from '../common/Constants';
-import {
   PRESS_SCALE,
   PRESS_ANIM_MS
 } from '../common/constants/InteractionConstants';
 import { ButtonMaterialModifier, makeButtonMaterialModifier } from '../utils/HeaderBarMaterial';
+import { DownloadsState } from '../common/state/DownloadsState';
+import { ThemeState } from '../common/state/ThemeState';
 
-@Component
+@ComponentV2
 export struct DownloadsIconButton {
+  downloads: DownloadsState = DownloadsState.instance();
+  theme: ThemeState = ThemeState.instance();
   /** 下载任务快照（DownloadManager 内存态推送，下载中约 5Hz；只驱动角标重算） */
-  @StorageLink(STORE_DOWNLOAD_TASKS) @Watch('onTasks') tasks: DownloadTask[] = [];
+  @Computed
+  get tasks(): DownloadTask[] {
+    return this.downloads.downloadTasks;
+  }
   /** 进行中 + 待开始任务数（计数角标） */
-  @State activeCount: number = 0;
+  @Local activeCount: number = 0;
   /** 是否存在失败任务（红点角标，优先于计数） */
-  @State failed: boolean = false;
+  @Local failed: boolean = false;
   /** 主题色运行时值：底色 / 图标色 / 角标随切色刷新 */
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+
+  @Computed
+  get themeOn(): string {
+    return this.theme.themeOn;
+  }
   /** 沉浸光感材质修饰器 */
   private buttonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
   /** 按压缩放（与全局按压参数同档：0.9 / 150ms EaseOut） */
-  @State pressScale: number = 1;
+  @Local pressScale: number = 1;
 
   /** 快照落地：一次遍历重算角标两态（失败红点 > 进行中计数） */
-  private onTasks(): void {
+  @SyncMonitor('tasks')
+  onTasksChanged(m: IMonitor): void {
+    this.recountBadges();
+  }
+
+  /** 快照重算本体（aboutToAppear 初值补算直调，镜像初值不触发 @SyncMonitor） */
+  private recountBadges(): void {
     let active: number = 0;
     let failed: boolean = false;
     for (let i = 0; i < this.tasks.length; i++) {
@@ -66,8 +84,8 @@ export struct DownloadsIconButton {
   }
 
   aboutToAppear(): void {
-    // @StorageLink 初值同步不触发 @Watch（ArkUI 规则），挂载时补算一次
-    this.onTasks();
+    // 镜像初值同步不触发 @SyncMonitor（与 V1 @Watch 同款规则），挂载时补算一次
+    this.recountBadges();
   }
 
   build() {

@@ -47,7 +47,6 @@
  * ⚠️ 双二维码轮询定时器与极验看门狗必须在 aboutToDisappear 清掉，离开页面后不能空转。
  */
 
-import { STORE_SAFE_TOP, STORE_THEME_PRIMARY, STORE_THEME_ON, STORE_THEME_DEEP } from '../common/Constants';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { NavStackHolder } from '../service/NavStackHolder';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
@@ -77,6 +76,11 @@ import {
   loginByPwd,
   sendAppSmsCode,
   loginByAppSms,
+  fetchWebSmsCaptcha,
+  sendWebSmsCode,
+  loginByWebSms,
+  WebSmsCaptcha,
+  WebSmsLoginResult,
   fetchSafeCenterInfo,
   fetchSafeCenterPreCapture,
   sendSafeCenterSms,
@@ -104,6 +108,8 @@ import { NavTitleRow } from '../components/NavTitleRow';
 import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
 import { BarNarrowShell } from '../components/BarNarrowShell';
 // 页面版式：全应用统一的 inset 分组卡片 / 区块标题 / 区块脚注
 import { InsetCard, SectionHeader, SectionFooter } from '../components/InsetCardGroup';
@@ -174,7 +180,11 @@ const PHASE_CODE: string = 'input_code';
 /** 极验层发起流程（结果分发去向）：密码 -105 / App 短信 needGeetest / 安心中心人机预验证 */
 const GEETEST_CONSUMER_PWD: string = 'pwd';
 const GEETEST_CONSUMER_APPSMS: string = 'appsms';
+const GEETEST_CONSUMER_WEBSMS: string = 'websms';
 const GEETEST_CONSUMER_SAFE: string = 'safecenter';
+/** 短信通道：app = /x/passport-login/sms/send；web = 86104 风控后回退官网网页通道 */
+const SMS_CHANNEL_APP: string = 'app';
+const SMS_CHANNEL_WEB: string = 'web';
 
 /**
  * 极验加载看门狗（ms）：到点仍没收到 `gtready` / `gtok` 就判加载失败、显示重试出口。
@@ -186,21 +196,27 @@ const GEETEST_CONSUMER_SAFE: string = 'safecenter';
 const GEETEST_WATCHDOG_MS: number = 12000;
 /**
  * 极验页的「假 https 地址」：只用于给 Web 一个**真实 https 上下文**
- * （origin = https://www.bilibili.com），内容由 `onInterceptRequest` 直接返回。
+ * （origin = https://passport.bilibili.com），内容由 `onInterceptRequest` 直接返回。
  *
  * 为什么不用 `loadData`：真机实测 `loadData(base64)` 在
  * `onControllerAttached` 里**静默失效** —— 探针拿到的是
  * `href=about:blank, origin=null, init=undefined`，HTML 从未执行；
  * 而极验的域校验读的正是 location.origin，`null` 也过不去。
  * 走真实导航后 origin/href/referrer 全部正常，且不再有「注入时机」这类竞态。
+ * ⚠️ origin 必须是 passport.bilibili.com：极验 token 与页面 origin 绑定，
+ * www.bilibili.com 过出的 proof 会被服务端判 -105「验证码错误」（PiliPlus 同款坑）。
  */
-const GEETEST_PAGE_URL: string = 'https://www.bilibili.com/__bilimusic_geetest.html';
+const GEETEST_PAGE_URL: string = 'https://passport.bilibili.com/__bilimusic_geetest.html';
 
-/** 极验成功回传（WebView JSON.parse 后的形态，字段全可缺） */
+/** 极验成功回传（WebView JSON.parse 后的形态，字段全可缺；v3 / v4 字段二选一） */
 interface GeetestResult {
   validate?: string;
   seccode?: string;
   challenge?: string;
+  lot_number?: string;
+  captcha_output?: string;
+  pass_token?: string;
+  gen_time?: string;
 }
 
 /** 从异常里取 B 站业务码（非 BiliApiError 返回 0，与 B 站业务码空间不冲突） */
@@ -269,9 +285,10 @@ class GeetestBridge {
  *   ③ 结果双通道：`appProxy.postGeetestResult` 之外再写 `gtok:<json>`，
  *      由 ArkTS 的 `onTitleReceive` 兜底解析（proxy 未注入也不丢结果）。
  */
-function buildGeetestHtml(gt: string, challenge: string): string {
+function buildGeetestHtml(gt: string, challenge: string, isV4: boolean): string {
   const gtJson: string = JSON.stringify(gt);
   const challengeJson: string = JSON.stringify(challenge);
+  const isV4Js: string = isV4 ? 'true' : 'false';
   return `<!DOCTYPE html>
 <html>
 <head>
@@ -307,15 +324,14 @@ function buildGeetestHtml(gt: string, challenge: string): string {
     <button id="startBtn">开始验证</button>
     <div class="err" id="err-msg"></div>
   </div>
-  <script src="https://static.geetest.com/static/js/gt.0.4.9.js" onerror="window.__gtLoaderError='script'"></script>
   <script>
     (function () {
       var GT_GT = ${gtJson};
       var GT_CHALLENGE = ${challengeJson};
+      var IS_V4 = ${isV4Js};
       var READY = false;
       var statusEl = document.getElementById('status');
       var errEl = document.getElementById('err-msg');
-      var startBtn = document.getElementById('startBtn');
 
       function setStatus(text) { if (statusEl) { statusEl.textContent = text; } }
 
@@ -323,24 +339,28 @@ function buildGeetestHtml(gt: string, challenge: string): string {
       //（onTitleReceive 是 javaScriptProxy 之外的第二条通道）
       function fail(code, detail) {
         if (READY) { return; }
+        // detail 归一成短字符串拼进 code：onError 载荷只有进 title 通道才能被 ArkTS 日志看到
+        var d = '';
+        try {
+          if (detail) {
+            d = typeof detail === 'string' ? detail
+              : String(detail.code || detail.msg || detail.desc || detail.message
+                || JSON.stringify(detail));
+          }
+        } catch (e) { d = ''; }
+        var titleCode = d ? code + '/' + d.slice(0, 60) : code;
         if (errEl && !errEl.textContent) {
-          errEl.textContent = '验证组件加载失败（' + code + '）' +
-            (detail ? '：' + String(detail).slice(0, 80) : '');
+          errEl.textContent = '验证组件加载失败（' + titleCode + '）';
         }
         setStatus('加载失败');
-        try { document.title = 'gterr:' + code; } catch (e) { }
+        try { document.title = 'gterr:' + titleCode; } catch (e) { }
       }
       window.onerror = function (m, s, l) { fail('js', m); return false; };
       window.addEventListener('unhandledrejection', function (e) { fail('promise', e && e.reason); });
-      setTimeout(function () { if (!READY) { fail('timeout'); } }, 9000);
+      setTimeout(function () { if (!READY) { fail('timeout'); } }, 10000);
 
-      function send(captchaObj) {
-        var r = captchaObj.getValidate() || {};
-        var json = JSON.stringify({
-          validate: r.geetest_validate,
-          seccode: r.geetest_seccode,
-          challenge: r.geetest_challenge
-        });
+      function sendData(payload) {
+        var json = JSON.stringify(payload);
         setStatus('验证通过，正在提交…');
         // 兜底通道：即便 javaScriptProxy 没注入，也能把结果送回 ArkTS
         try { document.title = 'gtok:' + json; } catch (e) { }
@@ -351,74 +371,116 @@ function buildGeetestHtml(gt: string, challenge: string): string {
         } catch (e) { }
       }
 
-      function ready(captchaObj) {
-        try {
-          READY = true;
-          if (errEl) { errEl.textContent = ''; }
-          setStatus('验证组件已就绪');
-          captchaObj.appendTo('#captcha');
-          captchaObj.onSuccess(function () { send(captchaObj); });
-          captchaObj.onError(function () { READY = false; fail('verify'); });
-          captchaObj.onClose(function () { try { document.title = 'gtclose:1'; } catch (e) { } });
-          try { document.title = 'gtready:1'; } catch (e) { }
-          // WebView 里没有 ArkTS 侧模块，只能用 console（onConsole 收）
-          console.log('geetest ready, verify=' + typeof captchaObj.verify);
-          // fullpage 面板本应自己铺满整屏；万一没展示（容器尺寸/时序），主动拉起并给按钮
-          setTimeout(function () {
-            var box = document.getElementById('captcha');
-            var empty = !box || box.offsetHeight < 20 || box.children.length === 0;
-            if (!empty) { return; }
-            if (startBtn) {
-              startBtn.style.display = 'inline-block';
-              startBtn.onclick = function () {
-                try { if (typeof captchaObj.verify === 'function') { captchaObj.verify(); } } catch (e) { }
-              };
-            }
-            try { if (typeof captchaObj.verify === 'function') { captchaObj.verify(); } } catch (e) { }
-          }, 500);
-        } catch (e) { READY = false; fail('mount', e && e.message); }
+      function ready(tag) {
+        READY = true;
+        if (errEl) { errEl.textContent = ''; }
+        setStatus('验证组件已就绪');
+        try { document.title = 'gtready:' + tag; } catch (e) { }
       }
 
-      try {
-        if (typeof window.initGeetest !== 'function') {
-          fail(window.__gtLoaderError ? 'loader' : 'init');
-          return;
-        }
-        window.initGeetest({
-          gt: GT_GT,
-          challenge: GT_CHALLENGE,
-          offline: false,
-          new_captcha: true,
-          product: 'popup',
-          width: '100%',
-          https: true,
-          // loader 取不到 SDK 时会 throwError('networkError')：没这个回调就是未捕获异常、静默白屏
-          onError: function (msg) { fail('network', msg); }
-        }, ready);
-      } catch (e) {
-        fail('boot', e && e.message);
+      function loadScript(src, onOk, onBad) {
+        var s = document.createElement('script');
+        s.charset = 'UTF-8';
+        s.src = src;
+        s.onload = function () { if (onOk) { onOk(); } };
+        s.onerror = function () { if (onBad) { onBad(); } };
+        (document.head || document.documentElement).appendChild(s);
       }
+
+      if (IS_V4) {
+        // 极验 v4（recaptcha_type=geetest4）：gt4.js + initGeetest4
+        loadScript('https://static.geetest.com/v4/gt4.js', function () {
+          if (typeof window.initGeetest4 !== 'function') { fail('init4'); return; }
+          try {
+            window.initGeetest4({
+              captchaId: GT_GT, product: 'bind', protocol: 'https://', language: 'zho', hideBar: []
+            }, function (c) {
+              try { c.appendTo('#captcha'); } catch (e) { fail('mount4', e && e.message); return; }
+              c.onSuccess(function () {
+                var r = c.getValidate() || {};
+                sendData({
+                  lot_number: r.lot_number,
+                  captcha_output: r.captcha_output,
+                  pass_token: r.pass_token,
+                  gen_time: r.gen_time
+                });
+              });
+              c.onError(function (e) { fail('verify', e); });
+              c.onClose(function () { try { document.title = 'gtclose:1'; } catch (e) { } });
+              ready('g4');
+              try { c.showCaptcha(); } catch (e) { }
+            });
+          } catch (e) { fail('boot4', e && e.message); }
+        }, function () { fail('loader4'); });
+        return;
+      }
+
+      // 极验 v3：fullpage 加载器 + gettype.php 配置 JSONP（与 PiliPlus 同款）
+      var cbName = 'geetest_' + Date.now();
+      window[cbName] = function (d) {
+        if (!d || d.status !== 'success') { fail('config', d && (d.error || d.status)); return; }
+        try {
+          var cfg = Object.assign({
+            gt: GT_GT, challenge: GT_CHALLENGE, offline: false, new_captcha: true,
+            product: 'bind', width: '100%', https: true, protocol: 'https://'
+          }, d.data || {});
+          var obj = window.Geetest(cfg);
+          obj.onSuccess(function () {
+            var r = obj.getValidate() || {};
+            sendData({
+              validate: r.geetest_validate,
+              seccode: r.geetest_seccode,
+              challenge: r.geetest_challenge || GT_CHALLENGE
+            });
+          });
+          obj.onError(function (e) { fail('verify', e); });
+          obj.onClose(function () { try { document.title = 'gtclose:1'; } catch (e) { } });
+          obj.onReady(function () { try { obj.verify(); } catch (e) { } });
+          ready('g3');
+        } catch (e) { fail('boot3', e && e.message); }
+      };
+      loadScript('https://static.geetest.com/static/js/fullpage.0.0.0.js', function () {
+        loadScript('https://api.geetest.com/gettype.php?gt=' + encodeURIComponent(GT_GT) +
+          '&callback=' + cbName, function () { }, function () { fail('configLoad'); });
+      }, function () { fail('loader3'); });
     })();
   </script>
 </body>
 </html>`;
 }
 
-@Component
+@ComponentV2
 export struct LoginPage {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
   /** 状态栏高度（vp）：内容区要整体落在状态栏下方，由本页自己顶下来 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
 
   /** 主题色主色：二维码刷新图标、登录按钮底色与提示文字跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /** 主题色深字色：登录按钮文字跟随切色刷新 */
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
+  @Computed
+  get themeOn(): string {
+    return this.theme.themeOn;
+  }
   /** 主题色深强调色：白底小字强调（过期/失败状态行、覆盖层取消文字），对比度达标（设计规范双粉策略） */
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
+  @Computed
+  get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
   /** 按钮沉浸光感材质修饰器：与全应用兄弟页按钮同款（低版本/不支持时 no-op，链式实色兜底） */
   private buttonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 滚动控制器：bindToScrollable 绑给 HDS 标题栏，滚动模糊效果依赖此绑定 */
   private loginScroller: Scroller = new Scroller();
 
@@ -438,10 +500,10 @@ export struct LoginPage {
    * 子页转场的横移量（相对页面自身宽度）：常驻 '0%'，
    * 转场代理里按 push/pop 方向临时改写（见 navTransitionDelegate，与 AboutPage 同款）。
    */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   /** 当前页签：0 = 密码登录，1 = 短信登录，2 = 扫码登录（默认），3 = Cookie */
-  @State tab: number = TAB_QR;
+  @Local tab: number = TAB_QR;
   /** 页签滑块条目（密码登录 / 短信登录 / 扫码登录 / Cookie）：静态一次构造 */
   private segmentItems: SegmentButtonV2Items = new SegmentButtonV2Items([
     { text: '密码登录' },
@@ -473,14 +535,14 @@ export struct LoginPage {
 
   // ── 扫码页签状态 ──
   /** 扫码子模式：QR_MODE_TV（默认）/ QR_MODE_WEB */
-  @State qrMode: string = QR_MODE_TV;
+  @Local qrMode: string = QR_MODE_TV;
 
   /** 网页二维码内容（passport 下发的 url）；为空表示还没取到 */
-  @State qrUrl: string = '';
+  @Local qrUrl: string = '';
   /** 网页扫码状态机：loading / ready / scanned / expired */
-  @State qrPhase: string = 'loading';
+  @Local qrPhase: string = 'loading';
   /** 网页扫码状态文案：跟随 qrPhase 与轮询结果更新 */
-  @State statusText: string = '正在获取二维码…';
+  @Local statusText: string = '正在获取二维码…';
 
   /** 轮询凭据（generateQrLogin 下发，poll 必带） */
   private qrcodeKey: string = '';
@@ -495,11 +557,11 @@ export struct LoginPage {
   private autoRefreshTimer: number = -1;
 
   /** TV 二维码内容（passport-tv-login 下发的 url）；为空表示还没取到 */
-  @State tvQrUrl: string = '';
+  @Local tvQrUrl: string = '';
   /** TV 扫码状态机：loading / ready / scanned / expired */
-  @State tvQrPhase: string = 'loading';
+  @Local tvQrPhase: string = 'loading';
   /** TV 扫码状态文案 */
-  @State tvStatusText: string = '正在获取二维码…';
+  @Local tvStatusText: string = '正在获取二维码…';
   /** TV 轮询凭据（fetchTvQrAuthCode 下发的 auth_code，poll 必带） */
   private tvAuthCode: string = '';
   private tvPollTimer: number = -1;
@@ -508,74 +570,74 @@ export struct LoginPage {
 
   // ── 短信页签状态（App 端短信，两步状态机） ──
   /** 两步状态机：PHASE_PHONE / PHASE_CODE */
-  @State phase: string = PHASE_PHONE;
-  @State phone: string = '';
-  @State smsCode: string = '';
-  @State phoneError: string = '';
-  @State codeError: string = '';
+  @Local phase: string = PHASE_PHONE;
+  @Local phone: string = '';
+  @Local smsCode: string = '';
+  @Local phoneError: string = '';
+  @Local codeError: string = '';
   /** 短信请求进行中（发验证码 / 登录）：按钮禁用与防重入 */
-  @State busySms: boolean = false;
+  @Local busySms: boolean = false;
   /** 已选区号条目 id（DialPrefixData 主键，默认中国大陆 86） */
-  @State selectedDialId: number = 1;
+  @Local selectedDialId: number = 1;
   /** 区号选择半模态可见（bindSheet 双向绑定） */
-  @State dialSheetVisible: boolean = false;
+  @Local dialSheetVisible: boolean = false;
   /** 区号搜索关键字（名称 / 区号匹配） */
-  @State dialSearch: string = '';
+  @Local dialSearch: string = '';
   /** sendAppSmsCode 下发的一次性凭据，loginByAppSms 必带 */
   private smsCaptchaKey: string = '';
+  /** 本次验证码签发通道（app 域签名 / web 回退）；登录必须走同一通道 */
+  private smsChannel: string = SMS_CHANNEL_APP;
   /**
    * 短信登录域：LOGIN_DOMAIN_HD（默认，与 TV 扫码 / 密码同域）/
    * LOGIN_DOMAIN_ANDROID（粉版，见下方开关行说明）。
    * send 与 login 必须同域（captcha_key 是域内会话凭据）；
    * 开关只在 PHASE_PHONE 渲染，进 PHASE_CODE 后不再可变。
    */
-  @State smsDomain: string = LOGIN_DOMAIN_HD;
+  @Local smsDomain: string = LOGIN_DOMAIN_HD;
 
   // ── 密码页签状态 ──
   /** 密码页签阶段：PWD_STAGE_FORM 表单 / PWD_STAGE_SAFE 安心中心（风控） */
-  @State pwdStage: string = PWD_STAGE_FORM;
-  @State pwdUsername: string = '';
-  @State pwdPassword: string = '';
-  @State pwdError: string = '';
-  @State busyPwd: boolean = false;
-  /** doPwdLogin 时缓存的盐 + PEM 公钥（极验通过后 retryPwdWithProof 复用） */
-  private pwdWebKey: WebKeyInfo | null = null;
+  @Local pwdStage: string = PWD_STAGE_FORM;
+  @Local pwdUsername: string = '';
+  @Local pwdPassword: string = '';
+  @Local pwdError: string = '';
+  @Local busyPwd: boolean = false;
 
   // ── 安心中心（密码 status=2 风控）状态 ──
   /** 安心中心子步骤：SC_PHASE_SMS 发短信 / SC_PHASE_CODE 输验证码 */
-  @State scPhase: string = SC_PHASE_SMS;
+  @Local scPhase: string = SC_PHASE_SMS;
   /** 打码手机号（fetchSafeCenterInfo 下发，仅展示） */
-  @State scHideTel: string = '';
-  @State scCode: string = '';
-  @State scError: string = '';
-  @State busySafe: boolean = false;
+  @Local scHideTel: string = '';
+  @Local scCode: string = '';
+  @Local scError: string = '';
+  @Local busySafe: boolean = false;
   /** riskUrl 解析的四件套：tmp_code（请求参数叫 tmp_code，取值是 tmp_token） */
   private scTmpCode: string = '';
   private scRequestId: string = '';
   private scSource: string = '';
   /** 风控页 url：sendSafeCenterSms / verifySafeCenterSms 的 Referer（B 站校验来源） */
   private scReferer: string = '';
-  /** preCapture 下发的极验 challenge：proof.challenge 用它而非滑块回传值（PiliPlus 同款） */
-  private scGeeChallenge: string = '';
   /** sendSafeCenterSms 下发的一次性凭据，verify 必带 */
   private scCaptchaKey: string = '';
 
   // ── Cookie 页签状态 ──
-  @State cookieText: string = '';
-  @State cookieError: string = '';
-  @State busyCookie: boolean = false;
+  @Local cookieText: string = '';
+  @Local cookieError: string = '';
+  @Local busyCookie: boolean = false;
 
   // ── 整屏极验层（泛化，流程无关） ──
   /** 极验整屏覆盖层是否挂载（密码 -105 / 短信 needGeetest / 安心中心人机预验证共用） */
-  @State geetestVisible: boolean = false;
+  @Local geetestVisible: boolean = false;
   /** 极验面板是否已就绪（收到 `gtready`）：控制「正在加载…」提示与看门狗 */
-  @State geetestReady: boolean = false;
+  @Local geetestReady: boolean = false;
   /** 极验加载失败原因（非空 = 覆盖层显示失败态 + 重试出口，绝不留死白屏） */
-  @State geetestError: string = '';
+  @Local geetestError: string = '';
   /** 本轮极验的发起流程（结果分发用）：GEETEST_CONSUMER_* */
   private geetestConsumer: string = '';
   /** 本轮极验随 gt/challenge 一起下发的 recaptcha_token（重发请求必带） */
   private pendingRecaptchaToken: string = '';
+  /** 本轮极验形态：true = v4（recaptcha_type=geetest4），false = v3 */
+  private geetestIsV4: boolean = false;
   /** 极验页内容：mountGeetest 时用 gt/challenge 构建 */
   private geetestHtml: string = '';
   /** 本轮极验页地址（真实 https + t 防缓存；内容由 onInterceptRequest 返回） */
@@ -952,6 +1014,7 @@ export struct LoginPage {
       return;
     }
     this.phoneError = '';
+    this.smsChannel = SMS_CHANNEL_APP;
     this.busySms = true;
     this.sendSmsWithProof(tel, null, '');
   }
@@ -973,18 +1036,23 @@ export struct LoginPage {
             return;
           }
           this.smsCaptchaKey = result.captchaKey;
+          this.smsDomain = result.domain;
+          this.smsChannel = SMS_CHANNEL_APP;
           this.busySms = false;
           this.phase = PHASE_CODE;
           showAppToast('验证码已发送', 1800);
           return;
         }
+        this.smsDomain = result.domain;
         this.busySms = false;
         if (result.gt.length > 0) {
-          this.mountGeetest(GEETEST_CONSUMER_APPSMS, result.gt, result.challenge, result.recaptchaToken);
+          this.mountGeetest(GEETEST_CONSUMER_APPSMS, result.gt, result.challenge,
+            result.recaptchaToken, result.recaptchaType);
         } else {
           fetchSafeCenterPreCapture()
             .then((cap: SafeCenterCapture): void => {
-              this.mountGeetest(GEETEST_CONSUMER_APPSMS, cap.gt, cap.challenge, cap.recaptchaToken);
+              this.mountGeetest(GEETEST_CONSUMER_APPSMS, cap.gt, cap.challenge,
+                cap.recaptchaToken, cap.recaptchaType);
             })
             .catch((e: BusinessError): void => {
               this.phoneError = `获取安全验证参数失败：${e.message}`;
@@ -996,10 +1064,72 @@ export struct LoginPage {
         const biliCode: number = errorBiliCode(e);
         if (biliCode === 86211 || biliCode === -105) {
           this.phoneError = '图形验证已过期，请重新获取验证码';
+        } else if (biliCode === 86104) {
+          // App 端短信被风控拦截：改走官网 Web 短信通道（带网页极验）
+          this.startWebSmsFallback(tel);
         } else {
           this.phoneError = `发送验证码失败：${e.message}`;
         }
       });
+  }
+
+  /** 86104 风控回退：拉网页版人机参数 → 挂极验层 → 过滑块后走 web/sms/send */
+  private startWebSmsFallback(tel: string): void {
+    console.info('app sms blocked 86104, fallback to web sms');
+    fetchWebSmsCaptcha()
+      .then((cap: WebSmsCaptcha): void => {
+        this.busySms = false;
+        this.mountGeetest(GEETEST_CONSUMER_WEBSMS, cap.gt, cap.challenge,
+          cap.recaptchaToken, cap.recaptchaType);
+      })
+      .catch((e: BusinessError): void => {
+        this.busySms = false;
+        this.phoneError = `发送验证码失败：${e.message}`;
+      });
+  }
+
+  /** 网页版短信发送（极验通过后调用） */
+  private sendWebSmsWithProof(proof: GeetestProof): void {
+    const tel: string = this.phone.trim();
+    const cid: number = this.selectedDialCountryId();
+    this.busySms = true;
+    sendWebSmsCode(tel, cid, proof, this.pendingRecaptchaToken)
+      .then((captchaKey: string): void => {
+        if (captchaKey.length === 0) {
+          this.busySms = false;
+          this.phoneError = '发送验证码失败，请重试';
+          return;
+        }
+        this.smsCaptchaKey = captchaKey;
+        this.smsChannel = SMS_CHANNEL_WEB;
+        this.busySms = false;
+        this.phase = PHASE_CODE;
+        showAppToast('验证码已发送', 1800);
+      })
+      .catch((e: BusinessError): void => {
+        this.busySms = false;
+        const biliCode: number = errorBiliCode(e);
+        if (biliCode === 86104) {
+          this.phoneError = '该手机号暂不支持短信验证码登录或注册，请改用密码登录或扫码登录';
+        } else {
+          this.phoneError = `发送验证码失败：${e.message}`;
+        }
+      });
+  }
+
+  /** 网页版短信登录落库：Set-Cookie 解析 → 持久化 → 刷新用户信息 → toast + 返回 */
+  private async finishWebSmsLogin(res: WebSmsLoginResult): Promise<boolean> {
+    try {
+      await applyQrSuccess('', res.responseCookies, res.refreshToken);
+      await refreshLoginUser();
+      const upgraded: boolean = await this.applyVipLosslessQuality();
+      this.finishPopToast(upgraded ? '登录成功，已切换为无损音质' : '登录成功', upgraded);
+      return true;
+    } catch (e) {
+      const msg: string = e instanceof Error ? e.message : JSON.stringify(e);
+      console.error(`web sms login finish failed: ${msg}`);
+      return false;
+    }
   }
 
   /** 第 2 步：短信验证码换登录凭据 → 落库 → 自动返回 */
@@ -1023,6 +1153,22 @@ export struct LoginPage {
     this.busySms = true;
     const tel: string = this.phone.trim();
     const cid: number = this.selectedDialCountryId();
+    if (this.smsChannel === SMS_CHANNEL_WEB) {
+      loginByWebSms(tel, cid, code, this.smsCaptchaKey)
+        .then(async (res: WebSmsLoginResult): Promise<void> => {
+          const ok: boolean = await this.finishWebSmsLogin(res);
+          if (!ok) {
+            this.busySms = false;
+            this.codeError = '登录失败，请重试';
+          }
+        })
+        .catch((e: BusinessError): void => {
+          this.busySms = false;
+          console.warn(`web sms login failed: ${e.message}`);
+          this.codeError = e.message.length > 0 ? e.message : '登录失败，请检查验证码';
+        });
+      return;
+    }
     fetchWebKey()
       .then(async (webKey: WebKeyInfo): Promise<void> => {
         const token: TvTokenResult = await loginByAppSms(tel, cid, code, this.smsCaptchaKey, webKey, this.smsDomain);
@@ -1061,7 +1207,6 @@ export struct LoginPage {
     this.busyPwd = true;
     fetchWebKey()
       .then(async (webKey: WebKeyInfo): Promise<void> => {
-        this.pwdWebKey = webKey;
         const result: PwdLoginResult = await loginByPwd(username, password, webKey, null, '');
         this.handlePwdResult(result);
       })
@@ -1093,23 +1238,21 @@ export struct LoginPage {
         this.pwdError = '安全验证参数缺失，请重试';
         return;
       }
-      this.mountGeetest(GEETEST_CONSUMER_PWD, result.gt, result.challenge, result.recaptchaToken);
+      this.mountGeetest(GEETEST_CONSUMER_PWD, result.gt, result.challenge,
+        result.recaptchaToken, result.recaptchaType);
       return;
     }
     this.pwdError = result.message.length > 0 ? result.message : '登录失败';
   }
 
-  /** 极验通过后带 proof 重发密码登录（webKey 复用首轮缓存的盐 + 公钥） */
+  /** 极验通过后带 proof 重发密码登录（每次重取 webKey，PiliPlus loginByPassword 同款：盐约 20s 过期） */
   private retryPwdWithProof(proof: GeetestProof): void {
-    if (this.pwdWebKey === null) {
-      this.pwdError = '登录超时，请重试';
-      return;
-    }
     const username: string = this.pwdUsername.trim();
     const password: string = this.pwdPassword;
     this.busyPwd = true;
-    loginByPwd(username, password, this.pwdWebKey, proof, this.pendingRecaptchaToken)
-      .then((result: PwdLoginResult): void => {
+    fetchWebKey()
+      .then(async (webKey: WebKeyInfo): Promise<void> => {
+        const result: PwdLoginResult = await loginByPwd(username, password, webKey, proof, this.pendingRecaptchaToken);
         this.handlePwdResult(result);
       })
       .catch((e: BusinessError): void => {
@@ -1133,7 +1276,6 @@ export struct LoginPage {
     this.scHideTel = '';
     this.scCode = '';
     this.scError = '';
-    this.scGeeChallenge = '';
     this.scCaptchaKey = '';
     this.busySafe = false;
     this.pwdStage = PWD_STAGE_SAFE;
@@ -1168,9 +1310,9 @@ export struct LoginPage {
           this.scError = '获取人机验证参数失败，请重试';
           return;
         }
-        // proof.challenge 用 preCapture 下发的这份（非滑块回传值，PiliPlus 同款）
-        this.scGeeChallenge = cap.challenge;
-        this.mountGeetest(GEETEST_CONSUMER_SAFE, cap.gt, cap.challenge, cap.recaptchaToken);
+        // 过滑块后以滑块回传的 challenge 为准（PiliPlus getCaptcha 存 geetest_challenge 同款）
+        this.mountGeetest(GEETEST_CONSUMER_SAFE, cap.gt, cap.challenge,
+          cap.recaptchaToken, cap.recaptchaType);
       })
       .catch((e: BusinessError): void => {
         this.busySafe = false;
@@ -1178,15 +1320,10 @@ export struct LoginPage {
       });
   }
 
-  /** 极验通过 → sendSafeCenterSms（风控 Referer + preCapture 极验四件套） */
+  /** 极验通过 → sendSafeCenterSms（风控 Referer + 滑块回传的极验四件套，PiliPlus safeCenterSmsCode 同款） */
   private completeSafeCenterSms(proofSlider: GeetestProof): void {
-    const proof: GeetestProof = {
-      challenge: this.scGeeChallenge.length > 0 ? this.scGeeChallenge : proofSlider.challenge,
-      validate: proofSlider.validate,
-      seccode: proofSlider.seccode
-    };
     this.busySafe = true;
-    sendSafeCenterSms(this.scTmpCode, proof, this.pendingRecaptchaToken, this.scReferer)
+    sendSafeCenterSms(this.scTmpCode, proofSlider, this.pendingRecaptchaToken, this.scReferer)
       .then((captchaKey: string): void => {
         this.busySafe = false;
         if (captchaKey.length === 0) {
@@ -1249,7 +1386,6 @@ export struct LoginPage {
     this.scReferer = '';
     this.scHideTel = '';
     this.scCode = '';
-    this.scGeeChallenge = '';
     this.scCaptchaKey = '';
     this.scError = '';
   }
@@ -1298,10 +1434,12 @@ export struct LoginPage {
    * 挂载极验层：构建 HTML + 换新 WebviewController + 重置状态 + 开看门狗。
    * 每次挂载都是全新一轮（旧 challenge 一次性失效），consumer 决定结果分发去向。
    */
-  private mountGeetest(consumer: string, gt: string, challenge: string, recaptchaToken: string): void {
+  private mountGeetest(consumer: string, gt: string, challenge: string,
+    recaptchaToken: string, recaptchaType: string): void {
     this.geetestConsumer = consumer;
     this.pendingRecaptchaToken = recaptchaToken;
-    this.geetestHtml = buildGeetestHtml(gt, challenge);
+    this.geetestIsV4 = recaptchaType === 'geetest4';
+    this.geetestHtml = buildGeetestHtml(gt, challenge, this.geetestIsV4);
     this.geetestPageUrl = `${GEETEST_PAGE_URL}?t=${Date.now()}`;
     this.webController = new web_webview.WebviewController();
     this.geetestReady = false;
@@ -1311,7 +1449,7 @@ export struct LoginPage {
     this.geetestVisible = true;
     this.startWatchdog();
     // 只记消费者与长度指纹（gt/challenge 均为凭据类值，不落日志）
-    console.info(`geetest mount: consumer=${consumer}, htmlLen=${this.geetestHtml.length}`);
+    console.info(`geetest mount: consumer=${consumer}, v4=${this.geetestIsV4}, htmlLen=${this.geetestHtml.length}`);
   }
 
   /** 取消极验（覆盖层取消出口 / 切页签 / 页面销毁共用）：验证作废，回发起流程的待命态 */
@@ -1323,6 +1461,7 @@ export struct LoginPage {
     this.geetestError = '';
     this.geetestConsumed = false;
     this.geetestConsumer = '';
+    this.geetestIsV4 = false;
   }
 
   /** 重试极验：卸载后重走发起流程（新 challenge，旧的一次性失效） */
@@ -1333,6 +1472,8 @@ export struct LoginPage {
       this.doPwdLogin();
     } else if (consumer === GEETEST_CONSUMER_APPSMS) {
       this.requestSmsCode();
+    } else if (consumer === GEETEST_CONSUMER_WEBSMS) {
+      this.startWebSmsFallback(this.phone.trim());
     } else if (consumer === GEETEST_CONSUMER_SAFE) {
       this.sendSafeCenterCode();
     }
@@ -1357,21 +1498,43 @@ export struct LoginPage {
     let validate: string = '';
     let seccode: string = '';
     let challenge: string = '';
+    let lotNumber: string = '';
+    let captchaOutput: string = '';
+    let passToken: string = '';
+    let genTime: string = '';
     try {
       const parsed: GeetestResult = JSON.parse(message) as GeetestResult;
       validate = parsed.validate ?? '';
       seccode = parsed.seccode ?? '';
       challenge = parsed.challenge ?? '';
+      lotNumber = parsed.lot_number ?? '';
+      captchaOutput = parsed.captcha_output ?? '';
+      passToken = parsed.pass_token ?? '';
+      genTime = parsed.gen_time ?? '';
     } catch (e) {
       return;
     }
-    if (validate.length === 0 || seccode.length === 0 || challenge.length === 0) {
-      console.warn('geetest result ignored: empty field');
-      return;
+    let proof: GeetestProof;
+    if (this.geetestIsV4) {
+      if (lotNumber.length === 0 || captchaOutput.length === 0
+        || passToken.length === 0 || genTime.length === 0) {
+        console.warn('geetest result ignored: empty v4 field');
+        return;
+      }
+      proof = {
+        challenge: '', validate: '', seccode: '',
+        lotNumber: lotNumber, captchaOutput: captchaOutput,
+        passToken: passToken, genTime: genTime
+      };
+    } else {
+      if (validate.length === 0 || seccode.length === 0 || challenge.length === 0) {
+        console.warn('geetest result ignored: empty field');
+        return;
+      }
+      proof = { challenge: challenge, validate: validate, seccode: seccode };
     }
     this.geetestConsumed = true;
     this.clearWatchdog();
-    const proof: GeetestProof = { challenge: challenge, validate: validate, seccode: seccode };
     const consumer: string = this.geetestConsumer;
     this.geetestVisible = false;
     this.geetestConsumer = '';
@@ -1379,6 +1542,8 @@ export struct LoginPage {
       this.retryPwdWithProof(proof);
     } else if (consumer === GEETEST_CONSUMER_APPSMS) {
       this.sendSmsWithProof(this.phone.trim(), proof, this.pendingRecaptchaToken);
+    } else if (consumer === GEETEST_CONSUMER_WEBSMS) {
+      this.sendWebSmsWithProof(proof);
     } else if (consumer === GEETEST_CONSUMER_SAFE) {
       this.completeSafeCenterSms(proof);
     }
@@ -2576,7 +2741,7 @@ export struct LoginPage {
         // 大屏适配：内容列收窄居中（与 AboutPage 同款）
         .constraintSize({ maxWidth: BreakpointConstants.contentMaxWidth(this.currentBreakpoint) })
         // 区号选择半模态（短信页签）：挂常驻的 Scroll 上，detents 双档高度
-        .bindSheet($$this.dialSheetVisible, this.dialSheetBuilder(), {
+        .bindSheet(this.dialSheetVisible!!, this.dialSheetBuilder(), {
           detents: [SheetSize.MEDIUM, SheetSize.LARGE],
           dragBar: true,
           showClose: false

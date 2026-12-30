@@ -9,6 +9,12 @@ export const BILI_PASSPORT: string = 'https://passport.bilibili.com';
 /** B 站直播域：直播间信息 / 取流 / 关注开播列表接口都在这个域（Cookie 与主站互通） */
 export const BILI_LIVE_API: string = 'https://api.live.bilibili.com';
 /**
+ * B 站主站 www 域：音频区（music-service-c）的「歌曲信息 / 播放直链」接口挂在
+ * `www.bilibili.com/audio/music-service-c/web/*`（不走 api.bilibili.com）。
+ * Cookie 与主站互通（buvid / SESSDATA 均有效）。
+ */
+export const BILI_WWW: string = 'https://www.bilibili.com';
+/**
  * B 站 App（iPhone 版）UA —— passport 登录链路专用（对齐 BBPlayer 的 PASSPORT_UA）。
  *
  * B 站按 UA 分流登录 Cookie 的下发方式：
@@ -151,6 +157,14 @@ export const STORE_THEME_DEEP: string = 'themeDeep';
 export const STORE_THEME_SURFACE: string = 'themeSurface';
 export const STORE_THEME_ON: string = 'themeOn';
 
+/**
+ * 应用内更新弹窗的驱动状态（UpdateDialogPhase，见 components/UpdateDialog.ets）：
+ * 由 AppUpdater **唯一写入**（检查成功 / 下载进度 / 完成 / 失败 / 关闭），
+ * Index 根 Stack 挂载的 UpdateDialogHost 以 @StorageProp 只读订阅渲染四态弹窗。
+ * 关闭弹窗 = 写回 null（不 delete，避免 host 首帧读到 undefined）。
+ */
+export const STORE_UPDATE_INFO: string = 'updateDialogInfo';
+
 export const PREF_SETTINGS: string = 'bilimusic_settings';
 export const PREF_RECENT: string = 'bilimusic_recent';
 export const PREF_FAVORITES: string = 'bilimusic_favorites';
@@ -165,6 +179,17 @@ export const PREF_SEARCH_HISTORY: string = 'bilimusic_search_history';
  * （见 components/WhatsNewDialog.ets 的 maybeShowWhatsNew）。
  */
 export const PREF_LAST_SEEN_VERSION: string = 'bilimusic_last_seen_version';
+/**
+ * 上次自动检查更新的时间戳（ms，Date.now()）。自动检查 24h 一次节流
+ * （失败也计入，防止镜像抖动被反复重试）；手动「检查更新」不受此限制
+ * （见 service/AppUpdater.ets 的 maybeAutoCheckUpdate / manualCheckUpdate）。
+ */
+export const PREF_LAST_UPDATE_CHECK_AT: string = 'bilimusic_last_update_check_at';
+/**
+ * 最近一次已弹过更新提示的版本号（= GitHub Release 的 tag 去掉 v 前缀）。
+ * 同一版本的**自动**弹窗至多一次 —— 用户忽略后不再骚扰；手动检查不受限。
+ */
+export const PREF_LAST_PROMPTED_VERSION: string = 'bilimusic_last_prompted_version';
 /** 常用搜索词：JSON 字符串数组，搜索初始页快捷入口的完整列表（默认词 + 用户新增，整体读写） */
 export const PREF_COMMON_WORDS: string = 'bilimusic_common_words';
 export const PREF_BUVID: string = 'bilimusic_buvid';
@@ -489,6 +514,13 @@ export const STORE_MINI_BAR_AUTO_EXPAND: string = 'miniBarAutoExpandOn';
 export const STORE_SHOW_DIARY_TAB: string = 'showDiaryTabOn';
 
 /**
+ * 首页页签显隐镜像（AppSettings.showHomeTab 的运行时镜像）：
+ * EntryAbility 启动首发（loadContent 前）、外观设置切换时重发，
+ * Index @StorageProp + @Watch 订阅 —— false 时底部导航不渲染首页页签。
+ */
+export const STORE_SHOW_HOME_TAB: string = 'showHomeTabOn';
+
+/**
  * 设置页签显隐镜像（AppSettings.showSettingsTab 的运行时镜像）：
  * EntryAbility 启动首发（loadContent 前）、外观设置切换与首页长按恢复时重发，
  * Index @StorageProp + @Watch 订阅 —— false 时底部导航不渲染设置页签；
@@ -503,6 +535,14 @@ export const STORE_SHOW_SETTINGS_TAB: string = 'showSettingsTabOn';
  * chips 触栏翻转阈值同步收缩。
  */
 export const STORE_SHOW_HOME_CARDS: string = 'showHomeCardsOn';
+
+/**
+ * 精简模式镜像（AppSettings.liteMode 的运行时镜像）：
+ * EntryAbility 启动首发（loadContent 前）、外观设置 / 歌单页菜单切换时重发，
+ * Index / UiSettingsState 订阅 —— 开启后隐藏全部底部页签，只保留歌单页与二级页，
+ * 底部迷你栏常驻展开。
+ */
+export const STORE_LITE_MODE: string = 'liteModeOn';
 
 /**
  * 倍速播放总开关镜像（AppSettings.speedEnabled 的运行时镜像）：
@@ -640,6 +680,13 @@ export const STORE_FONT_SCALE: string = 'fontScale';
 export const STORE_OPEN_IN_BILI_ENABLED: string = 'openInBilibiliEnabled';
 
 /**
+ * 「在 PiLink 打开原视频」开关镜像（AppSettings.openInPilinkEnabled 的运行时镜像）：
+ * EntryAbility 启动首发、设置页切换时重发，播放页 ControlAreaComponent
+ * @StorageProp 订阅 —— 控制功能行跳转 PiLink（包名 com.chai.Pilink）入口是否渲染（默认开）。
+ */
+export const STORE_OPEN_IN_PILINK_ENABLED: string = 'openInPilinkEnabled';
+
+/**
  * 当前倍速值镜像（AppSettings.playbackSpeed 的运行时镜像，档位见
  * MusicModels.PLAYBACK_SPEED_OPTIONS）：MusicPlayer.setPlaybackSpeed 写入，
  * ControlAreaComponent @StorageProp 订阅驱动倍速片标签与菜单 ✓ 刷新。
@@ -712,6 +759,41 @@ export const STORE_CHAPTERS_TRACK_ID: string = 'chaptersTrackId';
 export const STORE_AUDIO_MIX_ENABLED: string = 'audioMixEnabled';
 
 /**
+ * USB DAC 输出（USB 独占传输音频方案）：
+ *  - STORE_USB_DAC_ENABLED：开关镜像（偏好 usbDacEnabled 的运行时镜像），播放设置页切换时重发；
+ *  - STORE_USB_DAC_SUPPORTED：机型是否支持增强路由（AudioDeviceEnhanceManager.isEnhancedRoutingSupported）；
+ *  - STORE_USB_DAC_INFO：当前选中 DAC 的展示文案（型号 + 能力摘要），空串 = 未检测到；
+ *  - STORE_USB_DAC_ROUTED：是否已强制路由到 DAC（经 getPreferOutputDeviceForRendererInfo 校验）；
+ *  - STORE_USB_DAC_REV：状态版本号（递增），供 UI 订阅刷新。
+ * 语义边界：只做「应用级强制路由 + 能力匹配」，不做 bit-perfect 物理独占（三方不可达）。
+ */
+export const STORE_USB_DAC_ENABLED: string = 'usbDacEnabled';
+export const STORE_USB_DAC_SUPPORTED: string = 'usbDacSupported';
+export const STORE_USB_DAC_INFO: string = 'usbDacInfo';
+export const STORE_USB_DAC_ROUTED: string = 'usbDacRouted';
+/**
+ * 系统当前是否把「音乐流」实际输出到 USB 设备（USB_HEADSET / USB_DEVICE）。
+ * ⚠️ 与 STORE_USB_DAC_ROUTED 不是同一件事：routed 表示**本 App 强制路由成功**
+ * （需 enhanced routing）；active 表示**系统默认路由就在 USB 上**。
+ * 真机实测（Mate 80 Pro Max + Monitor 06 PLUS）：enhanced routing=false，
+ * 但系统仍把音乐流送到 DAC —— 此时 forced 不可用、active 为 true。
+ */
+export const STORE_USB_DAC_ACTIVE: string = 'usbDacActive';
+export const STORE_USB_DAC_REV: string = 'usbDacRev';
+/** 偏好键：USB DAC 输出开关（存 '1'/'0'） */
+export const PREF_USB_DAC_ENABLED: string = 'prefUsbDacEnabled';
+/**
+ * USB DAC 详细诊断日志开关（默认 false）。
+ * 打开后：AudioRouteWatcher 的启动探针会打印全部媒体输出设备的**完整描述符 JSON**
+ * （sampleRates / channelCounts / encodingTypes / capabilities），
+ * UsbDacManager 每次扫描也会额外打印能力画像全量 JSON。
+ * ⚠️ 只在需要现场抓设备描述符形态时临时改 true 并重新编译；日常必须保持 false ——
+ * 每次设备变化都刷一屏 JSON 会把真正有用的日志（路由命中/失败）淹掉。
+ * 轻量单行日志（设备名/命中结果/直通查询）不受此开关影响，始终保留。
+ */
+export let USB_DAC_VERBOSE_LOG: boolean = false;
+
+/**
  * 播放页沉浸背景是否偏暗（封面主色明度判断）。
  * 由 PlayerInfoComponent 取色后写入；TopAreaComponent（投播按钮图标黑白）、
  * 状态栏内容色按它切换。离开播放页时由 PlayerPage 复位为浅色状态栏。
@@ -779,6 +861,8 @@ export const STORE_PL_BAR_CAN_SELECT: string = 'plBarCanSelect';
 export const STORE_PL_BAR_ALL_SELECTED: string = 'plBarAllSelected';
 /** 歌单页标题行统计副行（「N 个歌单 · M 首」；空串 = 无歌单不渲染）：PlaylistsPage.syncBarState 推，Index.tabTitleRow 订阅 */
 export const STORE_PL_BAR_SUBTITLE: string = 'plBarSubtitle';
+/** 歌单页视图（true = 唱片架 / false = 列表）：PlaylistsPage 推，PlViewSwitch（顶栏分段开关）订阅 */
+export const STORE_PL_BAR_SHELF: string = 'plBarShelf';
 /** 歌单多选已选数量：PlaylistsPage.syncBarState 推，Index（「已选 N」标题）与 PlTitleActions（多选 ⋮ 菜单置灰门控）订阅 */
 export const STORE_PL_BAR_SELECTED_COUNT: string = 'plBarSelectedCount';
 
@@ -788,6 +872,11 @@ export const STORE_PL_BAR_SELECTED_COUNT: string = 'plBarSelectedCount';
  * 先退多选留在应用，对齐二级页（PlaylistDetail）.onBackPressed 行为。
  */
 export const STORE_PL_EXIT_SELECT_REQUEST: string = 'plExitSelectRequest';
+
+/** 唱片架取碟态镜像（true = 有封套被取出）：PlaylistShelf 推，Index.onBackPress 据此返回先放回架上 */
+export const STORE_PL_BAR_SHELF_TAKEN: string = 'plBarShelfTaken';
+/** 根壳返回键「唱片架放回架上」请求（seq 递增）：Index.onBackPress 写，PlaylistShelf 消费收碟 */
+export const STORE_PL_SHELF_EXIT_REQUEST: string = 'plShelfExitRequest';
 
 /**
  * 多选动作图标化提示「本次会话是否已 toast 过」（头部操作区重构 §3.6）：

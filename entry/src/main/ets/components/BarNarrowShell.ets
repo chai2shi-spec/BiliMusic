@@ -8,12 +8,16 @@
  */
 
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { LayoutState } from '../common/state/LayoutState';
 
-@Component
+@ComponentV2
 export struct BarNarrowShell {
-  /** 当前断点（与各页同源：AppStorage CURRENT_BREAKPOINT，免逐页传参） */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string =
-    BreakpointConstants.BREAKPOINT_SM;
+  layout: LayoutState = LayoutState.instance();
+  /** 当前断点（与各页同源：LayoutState 镜像 CURRENT_BREAKPOINT，免逐页传参） */
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 被收窄的标题行内容（各页的 xxxBar @Builder，经箭头函数传入保持 this 指向页面） */
   @BuilderParam bar: () => void = this.emptyBar;
 

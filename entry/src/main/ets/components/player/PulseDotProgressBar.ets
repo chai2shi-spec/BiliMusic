@@ -12,7 +12,7 @@
  *   · 待机呼吸 —— 暂停时圆点 1.8s/周期 1↔1.04 缩放（脉冲环隐藏）；
  *   · 落位涟漪 —— 松手 seek 后一次性 320ms 涟漪（scale 1→2.4 / 渐隐）；
  *   · 拖拽放大 —— 按下圆点 1.35，松手回 1（animateTo）。
- * 播放态 play/pause（@Watch STORE_IS_PLAYING）：切换时取消旧循环、起新循环；
+ * 播放态 play/pause（@Monitor STORE_IS_PLAYING）：切换时取消旧循环、起新循环；
  * 属性动画随节点销毁，aboutToDisappear 无需清理。
  *
  * 节点分层（防打断）：门控类属性（isPlay/dragging 显隐、拖拽放大）与无限
@@ -24,7 +24,8 @@
 
 import { StyleConstants } from '../../common/constants/StyleConstants';
 import { DECORATIVE_ANIM_FRAME_RATE } from '../../common/constants/InteractionConstants';
-import { STORE_IS_PLAYING, STORE_THEME_PRIMARY } from '../../common/Constants';
+import { ThemeState } from '../../common/state/ThemeState';
+import { PlayerState } from '../../common/state/PlayerState';
 import { ProgressMath, PROGRESS_MARK_WIDTH_VP, PROGRESS_MARK_HEIGHT_VP, PROGRESS_MARK_COLOR } from './ProgressMath';
 
 /** 命中区高度（vp） */
@@ -48,40 +49,49 @@ const PULSE_DRAG_SCALE: number = 1.35;
 /** 呼吸缩放幅度 */
 const PULSE_BREATHE_AMP: number = 0.04;
 
-@Component
+@ComponentV2
 export struct PulseDotProgressBar {
   /** 显示进度（秒）：父组件按拖拽态合成（dragging ? dragValue : sliderValue） */
-  @Prop value: number = 0;
+  @Param value: number = 0;
   /** 生效总时长（秒）：<=0 时进度按 0 处理、触摸不上报 */
-  @Prop max: number = 0;
+  @Param max: number = 0;
   /** 章节分段起点集（秒，不含 0）：空数组 = 无分段，不渲染刻度 */
-  @Prop marks: number[] = [];
+  @Param marks: number[] = [];
   /**
    * 拖拽起止/移动回调（秒）：父组件持有交互状态并决定是否 seek。
    * ⚠️ 不能叫 onDragStart/onDragMove/onDragEnd —— 与 CustomComponent 内置
    * 拖拽事件方法同名，编译器按基类签名校验直接报类型不兼容。
    */
-  onSeekStart: () => void = (): void => {};
-  onSeekMove: (sec: number) => void = (_sec: number): void => {};
-  onSeekEnd: (sec: number) => void = (_sec: number): void => {};
+  @Param onSeekStart: () => void = (): void => {};
+  @Param onSeekMove: (sec: number) => void = (_sec: number): void => {};
+  @Param onSeekEnd: (sec: number) => void = (_sec: number): void => {};
 
-  @StorageLink(STORE_IS_PLAYING) @Watch('onPlayingChanged') isPlay: boolean = false;
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  theme: ThemeState = ThemeState.instance();
+  player: PlayerState = PlayerState.instance();
+  @Computed
+  get isPlay(): boolean {
+    return this.player.isPlaying;
+  }
+
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
 
   /** 实测轨道宽度（vp）：手势换算数据源 */
-  @State trackWidth: number = 0;
+  @Local trackWidth: number = 0;
   /** 组件内拖拽态：只驱动视觉反馈（藏环/放大），交互真值在父组件 */
-  @State dragging: boolean = false;
+  @Local dragging: boolean = false;
   /** 圆点拖拽放大系数（animateTo 驱动；挂在内层圆点节点上） */
-  @State dragScale: number = 1;
+  @Local dragScale: number = 1;
   /** 脉冲环①相位（0~1）：播放中由无限属性动画驱动 */
-  @State ring1Phase: number = 0;
+  @Local ring1Phase: number = 0;
   /** 脉冲环②相位（0~1）：与①错开半周期 */
-  @State ring2Phase: number = 0;
+  @Local ring2Phase: number = 0;
   /** 待机呼吸缩放（暂停中由无限往返属性动画驱动；播放中恒 1） */
-  @State breatheScale: number = 1;
+  @Local breatheScale: number = 1;
   /** 落位涟漪进度（0 起播 → 1 完成；完成态透明不可见） */
-  @State ripplePhase: number = 1;
+  @Local ripplePhase: number = 1;
 
   /** Area 尺寸（Length）→ vp 数值；资源型（理论上不会出现）按 0 兜底 */
   private toVp(v: Length): number {
@@ -171,7 +181,8 @@ export struct PulseDotProgressBar {
   }
 
   /** 播放态变化：播放 → 脉冲续动、呼吸停；暂停 → 脉冲取消、呼吸起 */
-  onPlayingChanged(_propName: string): void {
+  @Monitor('isPlay')
+  onPlayingChanged(mon: IMonitor): void {
     if (this.isPlay) {
       this.stopBreathe();
       this.startRing1();

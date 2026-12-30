@@ -6,7 +6,11 @@
     "mainElement": "EntryAbility",
     "deviceTypes": [
       "phone",
-      "tablet"
+      "tablet",
+      // PC / 2in1（HarmonyOS 电脑）：自由窗口形态运行。窗口布局沿用
+      // sm/md/lg 断点体系（窗口缩放实时走 BreakpointSystem 媒体查询），
+      // 安全区在 PC 上为 0（窗口内容区本就不含系统栏），页面零改动。
+      "2in1"
     ],
     "deliveryWithInstall": true,
     "installationFree": false,
@@ -73,6 +77,17 @@
         "label": "$string:EntryAbility_label",
         "startWindowIcon": "$media:app_icon",
         "startWindowBackground": "$color:start_window_background",
+        // PC / 平板自由窗口最小尺寸下限（vp）：用户把窗口拖到极小时布局
+        // 不至于挤碎 —— 320 与 sm 断点下沿（Pura X 外屏 326）对齐，
+        // 高度 480 保证底栏 + 迷你播放条 + 列表首行可见。手机全屏不受影响。
+        "minWindowWidth": 320,
+        "minWindowHeight": 480,
+        // PC / 2in1：显式声明支持全屏 / 分屏 / 自由悬浮窗，最大化与拖拽缩放均可用。
+        "supportWindowMode": [
+          "fullscreen",
+          "split",
+          "floating"
+        ],
         "exported": true,
         // 2026-10-08 增加 dataTransfer：下载队列在退后台/锁屏后继续跑，
         // 需要 DATA_TRANSFER 长时任务保活（BackgroundPlayback 协调器按需申请）。
@@ -86,6 +101,28 @@
           {
             "entities": ["entity.system.home"],
             "actions": ["action.system.home"]
+          },
+          {
+            // B 站链接深链（Deep Linking）：浏览器 / 分享面板打开
+            // bilibili.com / b23.tv 的 https 链接时，系统把本应用列为
+            // 「打开方式」选项（service/BiliDeepLink.ets 解析播放：
+            // 音频区 au / 视频 BV / b23.tv 短链）。
+            "entities": ["entity.system.browsable"],
+            "actions": ["ohos.want.action.viewData"],
+            "uris": [
+              {
+                "scheme": "https",
+                "host": "m.bilibili.com"
+              },
+              {
+                "scheme": "https",
+                "host": "www.bilibili.com"
+              },
+              {
+                "scheme": "https",
+                "host": "b23.tv"
+              }
+            ]
           }
         ]
       }

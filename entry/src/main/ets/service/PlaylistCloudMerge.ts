@@ -184,6 +184,35 @@ export function mergeTombstones(maps: Array<Record<string, number>>,
 }
 
 /**
+ * 复活阻断集（读取端应用）：云端合并后的墓碑 ∪ 本地直标墓碑。
+ *
+ * 只用于 applyRemote ③「远端独有歌单」分支的跳过 —— 它最多阻止一次
+ * 云端 → 本地的 upsert，任何情况下不会删除本地数据（与墓碑「只挡
+ * 复活、绝不删本地」的纪律一致）。超过 TTL 的条目丢弃：墓碑是临时
+ * 防线，把复活路径永久封死由写轮清理自己目录的快照完成。
+ */
+export function collectResurrectionBlockIds(cloudTombstones: Record<string, number>,
+  localTombstones: Record<string, number>, ttlMs: number, nowMs: number): Set<string> {
+  const out: Set<string> = new Set<string>();
+  const collect = (map: Record<string, number>): void => {
+    const ids: string[] = Object.keys(map);
+    for (let i = 0; i < ids.length; i++) {
+      const t: number = map[ids[i]];
+      if (typeof t !== 'number' || !Number.isFinite(t) || t <= 0) {
+        continue;
+      }
+      if (nowMs - t > ttlMs) {
+        continue;
+      }
+      out.add(ids[i]);
+    }
+  };
+  collect(cloudTombstones);
+  collect(localTombstones);
+  return out;
+}
+
+/**
  * 解析云端歌单快照文件（playlists/{id}.json）→ 校验过的 Playlist；坏文件返回 null。
  *
  * 与 importPlaylistsFromParsed 的三点刻意差异（方案 §5.1，云恢复不能走它的原因）：

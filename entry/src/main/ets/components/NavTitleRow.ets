@@ -39,17 +39,17 @@ import {
   NAV_TITLE_GAP
 } from '../utils/NavTitleStyle';
 
-@Component
+@ComponentV2
 export struct NavTitleRow {
   /** 标题文案；空串 = 无标题变体（歌单详情 / UP 主空间，标题让给头部区大字） */
-  @Prop title: string = '';
+  @Param title: string = '';
   /**
    * 标题统计副文案（可选；默认空串 = 不渲染，存量使用点零变化）。
    * 下载页等带统计的二级页用：与主标题**同行**排布 —— 11fp /
    * text_tertiary / 左距主标题 6vp，副行 layoutWeight(1) 吃剩余宽
    * （超长按 maxLines(1) + Ellipsis 截断），标题行高 56 不变。
    */
-  @Prop subtitle: string = '';
+  @Param subtitle: string = '';
   /**
    * 标题行尾部插槽（可选；默认空）：如歌单详情页的「定位」按钮。
    * · 有标题：标题 Row layoutWeight(1) 撑开（主副行同行顺序排布），

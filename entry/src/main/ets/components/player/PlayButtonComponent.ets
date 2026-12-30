@@ -11,24 +11,33 @@
  */
 
 import { MusicPlayer } from '../../player/MusicPlayer';
-import { BreakpointConstants } from '../../common/constants/BreakpointConstants';
 import { BreakpointType } from '../../common/utils/BreakpointSystem';
-import { STORE_IS_PLAYING } from '../../common/Constants';
+import { LayoutState } from '../../common/state/LayoutState';
+import { PlayerState } from '../../common/state/PlayerState';
 
 /** 图标字号 */
 const PLAY_ICON_SIZE: BreakpointType<number> = new BreakpointType<number>({ sm: 44, md: 44, lg: 52 });
 /** 透明命中区直径（vp），不渲染底板 */
 const PLAY_BUTTON_SIZE: BreakpointType<number> = new BreakpointType<number>({ sm: 64, md: 64, lg: 76 });
 
-@Component
+@ComponentV2
 export struct PlayButtonComponent {
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
-  /** isPlay 翻转直接驱动 glyph 上的官方脉冲启停（isActive 形态），无需 @Watch */
-  @StorageLink(STORE_IS_PLAYING) isPlay: boolean = false;
+  layout: LayoutState = LayoutState.instance();
+  playerState: PlayerState = PlayerState.instance();
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+
+  /** isPlay 翻转直接驱动 glyph 上的官方脉冲启停（isActive 形态），无需 @Monitor */
+  @Computed
+  get isPlay(): boolean {
+    return this.playerState.isPlaying;
+  }
 
   /** 点击回弹缩放（仅点击瞬间的 Column 形变，与 glyph 脉冲分属不同节点） */
-  @State playScaleX: number = 1;
-  @State playScaleY: number = 1;
+  @Local playScaleX: number = 1;
+  @Local playScaleY: number = 1;
 
   private player: MusicPlayer = MusicPlayer.getInstance();
 

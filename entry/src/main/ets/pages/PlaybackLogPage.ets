@@ -17,7 +17,7 @@
  * 日志列表用 List（复用回收，200 条文本上限 ForEach 即可，无需 LazyForEach）。
  */
 
-import { CONTENT_END_OFFSET, STORE_SAFE_BOTTOM, STORE_SAFE_TOP } from '../common/Constants';
+import { CONTENT_END_OFFSET } from '../common/Constants';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { NAV_TRANSITION_MS } from '../common/constants/InteractionConstants';
@@ -36,6 +36,7 @@ import { NavTitleRow } from '../components/NavTitleRow';
 import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { LayoutState } from '../common/state/LayoutState';
 import {
   PlaybackLogEntry,
   PLAYBACK_LOG_WARN,
@@ -48,18 +49,30 @@ import {
   formatPlaybackLogTime
 } from '../service/PlaybackLogStore';
 
-@Component
+@ComponentV2
 export struct PlaybackLogPage {
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
   /** 状态栏高度（vp）：HDS 标题栏 avoidLayoutSafeArea 后栏顶 = safeTop，占位让位量要含它 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：列表末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 日志快照（进入页面时取一次，重进即刷新；不做实时订阅，渲染与采集解耦） */
-  @State logs: PlaybackLogEntry[] = [];
+  @Local logs: PlaybackLogEntry[] = [];
   /** 子页转场横移量（相对页面自身宽度）：转场代理里按 push/pop 方向临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
   /** 列表滚动控制器：滚动模糊（topBlurUpdater）与 HDS bindToScrollable 共用 */
   private logScroller: Scroller = new Scroller();
 
@@ -270,15 +283,25 @@ export struct PlaybackLogPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
         List({ scroller: this.logScroller }) {
           // 顶部占位：沉浸口径下内容从标题栏材质下方穿过（AboutPage Blank 占位
           // 的 List 版：Blank 不能直嵌 ListItem，用定高 Row）
-          ListItem() {
-            Row()
-              .width('100%')
-              .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+          if (!this.embedded) {
+            ListItem() {
+              Row()
+                .width('100%')
+                .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+            }
           }
 
           // ── 操作卡：复制全部 / 清空 ──
@@ -383,7 +406,7 @@ export struct PlaybackLogPage {
         .edgeEffect(EdgeEffect.Spring)
         .cachedCount(10)
         // 大屏适配：内容列收窄居中（Stack 默认居中对齐，与 AboutPage 同口径）
-        .constraintSize({ maxWidth: BreakpointConstants.contentMaxWidth(this.currentBreakpoint) })
+        .constraintSize({ maxWidth: this.embedded ? 10000 : BreakpointConstants.contentMaxWidth(this.currentBreakpoint) })
         // 末条避让二级页悬浮播放条（SubPagePlayBar，恒展开整行）+ 底部手势区
         //（SettingsPage / PlaylistsPage 同口径）。
         .contentEndOffset(CONTENT_END_OFFSET + this.safeBottom)
@@ -397,7 +420,12 @@ export struct PlaybackLogPage {
       .width('100%')
       .height('100%')
       .backgroundColor($r('app.color.bg_page'))
+  }
 
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
       // 顶栏渐变模糊层：盖 List 内容之上（z 序低于 HDS titleBar），进度命令式驱动
       TopGradientBlurOverlay({
         barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,

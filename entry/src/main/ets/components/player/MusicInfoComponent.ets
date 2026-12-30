@@ -16,14 +16,13 @@ import { HttpUtil } from '../../utils/HttpUtil';
 import {
   AUDIO_Q_DOLBY,
   AUDIO_Q_HIRES,
-  STORE_CURRENT_TRACK,
-  STORE_PLAYER_BG_DARK,
-  STORE_FOLD_EXPANDED,
-  STORE_PLAYER_OPEN,
-  STORE_PLAYER_CONTENT_EXIT,
-  STORE_LOGIN_REV,
   formatTrackQuality
 } from '../../common/Constants';
+import { LayoutState } from '../../common/state/LayoutState';
+import { ThemeState } from '../../common/state/ThemeState';
+import { PlayerState } from '../../common/state/PlayerState';
+import { PlayerOverlayState } from '../../common/state/PlayerOverlayState';
+import { SignalsState } from '../../common/state/SignalsState';
 import { getLoginUser, LoginUser } from '../../service/LoginStore';
 import {
   ENTRANCE_DURATION_MS,
@@ -33,32 +32,56 @@ import {
   LAYER_EXIT_DELAY_INFO
 } from '../../common/constants/InteractionConstants';
 
-@Component
+@ComponentV2
 export struct MusicInfoComponent {
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  player: PlayerState = PlayerState.instance();
+  overlayState: PlayerOverlayState = PlayerOverlayState.instance();
+  signals: SignalsState = SignalsState.instance();
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+
   /** 折叠屏展开态：全局 FormFactorHolder 唯一写入，本组件只读 */
-  @StorageProp(STORE_FOLD_EXPANDED) isFoldFull: boolean = false;
-  @StorageLink(STORE_CURRENT_TRACK) currentTrack: Track | null = null;
+  @Computed
+  get isFoldFull(): boolean {
+    return this.layout.foldExpanded;
+  }
+
+  @Computed
+  get currentTrack(): Track | null {
+    return this.player.currentTrack;
+  }
 
   /**
    * 背景明暗（PlayerInfoComponent 取色后写入）：浅色封面时把码率文字压深一档，
    * 否则 55% 白在浅色封面上读不出来。照TopAreaComponent 的消费方式。
    */
-  @StorageProp(STORE_PLAYER_BG_DARK) isBgDark: boolean = true;
+  @Computed
+  get isBgDark(): boolean {
+    return this.theme.playerBgDark;
+  }
 
   /**
    * 登录用户（只为音质文案判断「是否大会员」）：登录 / 退出 / 用户信息变化时
-   * `STORE_LOGIN_REV` 递增，这里跟着刷新。@StorageLink 是双向的，写不到，
-   * 只读即可 —— 但**不能**用普通成员（只在创建时初始化一次，登录后不会变）。
+   * `loginRev` 递增触发重渲染，qualityText 随之重读 —— 这样「登录后文案立刻
+   * 从「登录可解锁」变成「大会员可听」」。
+   * ⚠️ @Computed 惰性求值：qualityText 内必须实际读取本值才建立依赖
+   * （不读不订阅，V2 与 @StorageLink 的关键差异）。
    */
-  @StorageLink(STORE_LOGIN_REV) loginRev: number = 0;
+  @Computed
+  get loginRev(): number {
+    return this.signals.loginRev;
+  }
 
   /**
    * 圆盘边长上限（vp）：0 = 首帧尚未实测（先按旧的宽度驱动渲染，实测后收敛）。
    * 圆盘本身 aspectRatio(1) 宽变高，列宽接近列高的形态（宽折叠展开 / 折起外屏）
    * 会把控制区挤出屏幕；这里按「列高 − 标题块 − 控制区」的实测预算钳住它。
    */
-  @State discSize: number = 0;
+  @Local discSize: number = 0;
 
   /**
    * 是否在本页内渲染底部控制区。
@@ -67,7 +90,7 @@ export struct MusicInfoComponent {
    * PlayerInfoComponent 的 SM 分支），右滑切歌词页时只有封面/歌词区域滑动，
    * 控制区静止；同时本页圆盘预算不再扣减控制区高度（recomputeDisc）。
    */
-  @Prop isShowControl: boolean = true;
+  @Param isShowControl: boolean = true;
 
   /**
    * 分层入场：**标题块**（歌名 / 歌手）延迟 `LAYER_DELAY_INFO` 淡入 + 上移。
@@ -77,26 +100,33 @@ export struct MusicInfoComponent {
    * 根节点一旦有 transform，它的目标框就会按动画中途的值计算 → 封面落位后再弹一下。
    * 所以动画必须挂在**封面之外的容器**上。
    */
-  @State titleOpacity: number = 0;
-  @State titleOffsetY: number = ENTRANCE_OFFSET_VP;
+  @Local titleOpacity: number = 0;
+  @Local titleOffsetY: number = ENTRANCE_OFFSET_VP;
 
   /**
    * 播放页展开态：收起（→ false，落在 Index.closePlayer 的主动画闭包内）时
    * 把标题块入场状态复位为隐藏 —— 与 onContentExit 复位幂等兜底（那时已是隐藏值，
    * 同值复位不产生属性变化，不会触发动画）。
    */
-  @StorageProp(STORE_PLAYER_OPEN) @Watch('onPlayerOpenChanged') playerOpen: boolean = false;
+  @Computed
+  get playerOpen(): boolean {
+    return this.overlayState.playerOpen;
+  }
   /**
    * 收起时内容层柔退信号（seq 递增，写在 Index.closePlayer 的主动画闭包**外**，
    * 仅柔退路径递增）：标题块 120ms EaseIn 柔退淡出 + 回沉（与
    * PlayerInfoComponent 自持标题块同档 LAYER_EXIT_DELAY_INFO 错峰）。
    */
-  @StorageProp(STORE_PLAYER_CONTENT_EXIT) @Watch('onContentExit') contentExitSeq: number = 0;
+  @Computed
+  get contentExitSeq(): number {
+    return this.overlayState.playerContentExit;
+  }
   /** 柔退闸门：onContentExit 置 true 后，在途的延迟入场闭包不得再把标题块点亮 */
   private exitRequested: boolean = false;
 
   /** 收起复位：入场状态回隐藏态（幂等兜底，见 playerOpen 注释） */
-  private onPlayerOpenChanged(): void {
+  @Monitor('playerOpen')
+  onPlayerOpenChanged(mon: IMonitor): void {
     if (this.playerOpen) {
       return;
     }
@@ -105,7 +135,8 @@ export struct MusicInfoComponent {
   }
 
   /** 柔退复位：标题块 120ms EaseIn 淡出 + 回沉 ENTRANCE_OFFSET_VP + 拦截在途延迟入场 */
-  private onContentExit(): void {
+  @Monitor('contentExitSeq')
+  onContentExit(mon: IMonitor): void {
     this.exitRequested = true;
     this.getUIContext().animateTo(
       {
@@ -213,7 +244,8 @@ export struct MusicInfoComponent {
    * ⚠️ 「登录可解锁」只对**大会员**成立（30250 / 30251 需要大会员），
    * 所以未登录文案不能承诺杜比 / 无损 —— 只说「更高音质」。
    *
-   * 返回空串 = 调用方整行不渲染（正在解析 / 本地文件 / 数据缺失）。
+   * 返回空串 = 调用方整行不渲染（正在解析 / 数据缺失）；本地文件恒有文案
+   * （「本地文件 [· 实测码率]」）。
    */
   private qualityText(): string {
     const t: Track | null = this.currentTrack;
@@ -222,9 +254,12 @@ export struct MusicInfoComponent {
     if (t === null || t === undefined) {
       return '';
     }
-    // 本地文件：没有经过 playurl 解析，码率字段是 0。只标来源，不假装有码率。
+    // 本地文件：没经过 playurl 解析，码率由播放内核在 durationUpdate 后按
+    // 「文件大小 × 8 ÷ 真实时长」反算回写 audioBandwidth（backfillLocalBitrate）。
+    // 有实测码率 → 「本地文件 · 176 kbps」；反算不可得（大小/时长缺失）→ 仅「本地文件」。
     if ((t.localFilePath ?? '').length > 0) {
-      return '本地文件';
+      const bw: string = formatTrackQuality(0, t.audioBandwidth);
+      return bw.length > 0 ? `本地文件 · ${bw}` : '本地文件';
     }
     const base: string = formatTrackQuality(t.audioQuality, t.audioBandwidth);
     if (base.length === 0) {
@@ -238,8 +273,13 @@ export struct MusicInfoComponent {
     }
     // 会员状态**在方法体内现算**：`loginUser` 若做成普通成员，只在组件创建时初始化一次，
     // 用户后来登录 / 退出都不会反映出来（自定义组件普通成员的经典坑）。
-    // `loginRev`（@StorageLink）会随 LoginStore 的 bumpLoginRev 递增触发重渲染，
+    // `loginRev`（@Computed）随 LoginStore 的 bumpLoginRev 递增触发重渲染，
     // 方法体随之重读 —— 这样「登录后文案立刻从「登录可解锁」变成「大会员可听」」。
+    // ⚠️ 本行是依赖锚点：@Computed 惰性求值，qualityText 不读 loginRev 就不订阅，
+    // 登录/退出后文案不会刷新（恒 < 0 不成立，仅建立依赖，不影响返回值）。
+    if (this.loginRev < 0) {
+      return '';
+    }
     const loginUser: LoginUser | null = getLoginUser();
     const vip: number = loginUser !== null ? loginUser.vipStatus : 0;
     if (vip === 1) {

@@ -37,14 +37,9 @@ import {
   ButtonMaterialModifier,
   makeButtonMaterialModifier
 } from '../utils/HeaderBarMaterial';
-import {
-  STORE_LOGIN_REV,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_ON
-} from '../common/Constants';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { SignalsState } from '../common/state/SignalsState';
 import {
   PairOf,
   PairDataSource,
@@ -66,55 +61,81 @@ const RETRY_COOLDOWN_MS: number = 4000;
 /** 翻页一页最多连拉次数：过滤未开播后某页可能 0 新增，连拉兜底但不失控 */
 const LOAD_MORE_MAX_PAGES: number = 3;
 
-@Component
+@ComponentV2
 export struct LivePage {
-  @State rooms: LiveRoomInfo[] = [];
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  @Local rooms: LiveRoomInfo[] = [];
   /** 首屏加载中（骨架屏） */
-  @State loading: boolean = false;
+  @Local loading: boolean = false;
   /** 翻页加载中（列表底部「加载中…」） */
-  @State loadingMore: boolean = false;
-  @State page: number = 1;
-  @State hasMore: boolean = true;
+  @Local loadingMore: boolean = false;
+  @Local page: number = 1;
+  @Local hasMore: boolean = true;
   /** 首屏是否失败（空态区分「没人开播」与「拉不到」） */
-  @State loadFailed: boolean = false;
-  @State failReason: string = '';
+  @Local loadFailed: boolean = false;
+  @Local failReason: string = '';
   /** 未登录：渲染登录引导空态（列表不发请求，输入区仍可用） */
-  @State needLogin: boolean = false;
+  @Local needLogin: boolean = false;
   /** 重试冷却中：按钮禁用（真正的门在 retryLocked 成员，状态只是给用户看的） */
-  @State retryCooling: boolean = false;
+  @Local retryCooling: boolean = false;
   /** 手动输入框内容 */
-  @State roomInput: string = '';
+  @Local roomInput: string = '';
   /** 房间号查询进行中（按钮转圈，防连点） */
-  @State entering: boolean = false;
+  @Local entering: boolean = false;
   private retryLocked: boolean = false;
   private retryTimer: number = -1;
 
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  signals: SignalsState = SignalsState.instance();
+
   /**
    * 登录态版本号：从本页「去登录」登录成功 / 退出登录时 LoginStore 会递增它，
-   * @Watch 里重新查登录态并按需加载 —— aboutToAppear 只触发一次，不订阅的话
+   * @SyncMonitor 里重新查登录态并按需加载 —— aboutToAppear 只触发一次，不订阅的话
    * 「登录成功返回本页」会一直停在登录引导空态。
    */
-  @StorageProp(STORE_LOGIN_REV) @Watch('onLoginRevChanged') loginRev: number = 0;
+  @Computed get loginRev(): number {
+    return this.signals.loginRev;
+  }
   /** 状态栏高度（vp）：自绘顶栏由本页自己顶下来 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：列表末尾要自己让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
 
   /** 主题色运行时值：按钮跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed get themeOn(): string {
+    return this.theme.themeOn;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时条目两列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /** 横屏宽屏（窗口 ≥600vp 的横屏）时条目两列显示；竖屏 / 窄窗口单列不变 */
   private isTwoCol(): boolean {
+    if (this.embedded) {
+      return false;
+    }
     return TwoColumnLayout.isActive(this.currentBreakpoint, this.isLandscape);
   }
 
   /** HDS 标题栏整体让位量（vp）= safeTop + 标题行 56（无计数行） */
   private barTotalHeight(): number {
+    if (this.embedded) {
+      return 0;
+    }
     return this.safeTop + NAV_TITLE_BAR_HEIGHT;
   }
 
@@ -138,7 +159,7 @@ export struct LivePage {
   /** 「去登录 / 重试 / 进入」按钮沉浸光感材质修饰器 */
   private buttonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
   /** 子页转场横移量：常驻 '0%'，转场代理按 push/pop 临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     this.syncTopBlurProgress();
@@ -310,7 +331,9 @@ export struct LivePage {
     this.loadFirst();
   }
 
-  private onLoginRevChanged(): void {
+  /** 登录态版本号变化（@SyncMonitor 入口，V2）：StoreSync 镜像 AppStorage 后同步分发 */
+  @SyncMonitor('loginRev')
+  onLoginRevChanged(m: IMonitor): void {
     const user: LoginUser | null = getLoginUser();
     if (user === null) {
       // 退出登录：清数据回登录引导态（防止残留上一账号的列表）
@@ -509,7 +532,15 @@ export struct LivePage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
         // 内容层：输入区（固定）+ 四态互斥（登录引导 / 骨架屏 / 失败态 / 列表或空态）
         Column() {
@@ -687,14 +718,24 @@ export struct LivePage {
         .height('100%')
         .backgroundColor($r('app.color.bg_page'))
         // 大屏适配：内容列收窄居中（折叠屏展开 600vp / 平板 720vp）
-        .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+        .constraintSize({ maxWidth: this.embedded ? 10000 : TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
 
         // 顶栏渐变模糊层：盖内容列之上，进度由列表滚动经 topBlurUpdater 命令式驱动
-        TopGradientBlurOverlay({
-          barHeightVp: this.barTotalHeight(),
-          updater: this.topBlurUpdater
-        })
+        if (!this.embedded) {
+          TopGradientBlurOverlay({
+            barHeightVp: this.barTotalHeight(),
+            updater: this.topBlurUpdater
+          })
+        }
       }
+      .width('100%')
+      .height('100%')
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏（FollowsPage 同款口径）
     .titleBar({

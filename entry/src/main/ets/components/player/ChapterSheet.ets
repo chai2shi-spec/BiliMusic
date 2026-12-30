@@ -2,10 +2,11 @@
  * 分段列表弹层内容（共享组件）。
  *
  * 由播放页功能行「分段列表」键（ControlAreaComponent）的 bindSheet 挂载，
- * 数据源 STORE_VIDEO_CHAPTERS（ChapterStore 发布的当前曲章节分段）。
+ * 数据源当前曲章节分段（ChapterStore 发布，PlayerState 域类镜像）。
  *
- * 宿主约定（QueueSheet 同款）：bindSheet 挂载本组件，弹层开关以 @Link
- * showSheet 传入 —— 点章节行 seek 跳转后由内容侧置 false 关闭弹层。
+ * 宿主约定（QueueSheet 同款）：bindSheet 挂载本组件，弹层开关以 @Param
+ * showSheet 传入 —— 点章节行 seek 跳转后经 @Event onRequestClose 请求宿主
+ * 关闭弹层。
  * 当前章节按播放进度实时高亮（from <= progress < to，波形图标 + 主题色）。
  * 弹层高度：宿主用 SheetSize.FIT_CONTENT（内容自适应，固定半屏会在章节偏少时
  * 下方大片留白）—— 故本组件根节点不能用百分比高（FIT_CONTENT 文档约束），
@@ -14,14 +15,9 @@
 
 import { CHAPTER_SOURCE_DESC, CHAPTER_SOURCE_TOP_COMMENT, VideoChapter } from '../../model/MusicModels';
 import { MusicPlayer } from '../../player/MusicPlayer';
-import {
-  STORE_PROGRESS,
-  STORE_THEME_PRIMARY,
-  STORE_VIDEO_CHAPTERS,
-  STORE_WINDOW_HEIGHT_VP,
-  STORE_WINDOW_WIDTH_VP,
-  STORE_SAFE_TOP
-} from '../../common/Constants';
+import { ThemeState } from '../../common/state/ThemeState';
+import { PlayerState } from '../../common/state/PlayerState';
+import { LayoutState } from '../../common/state/LayoutState';
 
 /** 秒 → "m:ss"（分段起始时间显示） */
 function formatChapterTime(totalSeconds: number): string {
@@ -31,26 +27,29 @@ function formatChapterTime(totalSeconds: number): string {
   return `${m}:${r < 10 ? '0' : ''}${r}`;
 }
 
-@Component
+@ComponentV2
 export struct ChapterSheet {
+  playerState: PlayerState = PlayerState.instance();
   /** 当前曲章节分段（ChapterStore 发布镜像） */
-  @StorageProp(STORE_VIDEO_CHAPTERS) chapters: VideoChapter[] = [];
+  @Computed get chapters(): VideoChapter[] {
+    return this.playerState.videoChapters;
+  }
   /**
    * 播放进度（秒，500ms 分桶推送）：当前章节高亮判定。
    * 订阅圈死在本弹层小子树内（弹层内容仅标题 + 章节行，重渲染代价可控；
    * 播放页控制区其余部分不受影响 —— 与 PlayerProgressArea 同款圈法）。
    */
-  @StorageProp(STORE_PROGRESS) progress: number = 0;
-  /** 主题色（当前章节高亮） */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  /** 宿主弹层开关：点章节行 seek 后由本组件置 false 关闭 */
-  @Link showSheet: boolean;
-  /** 窗口高（vp，EntryAbility 首帧发布）：FIT_CONTENT 列表滚动上限计算 */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
-  /** 窗口宽（vp）：大窗 POPUP 档系统上限按窗口短边 90% 取 */
-  @StorageProp(STORE_WINDOW_WIDTH_VP) windowWidthVp: number = 0;
-  /** 顶部安全区（vp）：手机底部弹层可达高度扣除 */
-  @StorageProp(STORE_SAFE_TOP) safeTopVp: number = 0;
+  @Computed get progress(): number {
+    return this.playerState.progress;
+  }
+  /** 主题色（当前章节高亮）：V2 域类订阅 */
+  theme: ThemeState = ThemeState.instance();
+  /** 宿主弹层开关（@Param 只读）：点章节行 seek 后经 @Event 请求宿主关闭 */
+  @Param showSheet: boolean = false;
+  /** 关闭请求回调：内容侧请求宿主把弹层开关置 false */
+  @Event onRequestClose: () => void = (): void => {};
+  /** 布局镜像（窗口尺寸 / 安全区，EntryAbility 发布 → LayoutState） */
+  layout: LayoutState = LayoutState.instance();
 
   private player: MusicPlayer = MusicPlayer.getInstance();
 
@@ -62,13 +61,13 @@ export struct ChapterSheet {
    * 镜像未就绪（0）回落常规手机可用高度，宁短勿裁。
    */
   private maxScrollHeightVp(): number {
-    if (this.windowHeightVp <= 0) {
+    if (this.layout.windowHeightVp <= 0) {
       return 480;
     }
-    const safeTop: number = this.safeTopVp > 0 ? this.safeTopVp : 36;
-    const bottomCap: number = this.windowHeightVp - safeTop - 8 - 16;
-    if (this.windowWidthVp >= 840) {
-      const shortSide: number = Math.min(this.windowWidthVp, this.windowHeightVp);
+    const safeTop: number = this.layout.safeTop > 0 ? this.layout.safeTop : 36;
+    const bottomCap: number = this.layout.windowHeightVp - safeTop - 8 - 16;
+    if (this.layout.windowWidthVp >= 840) {
+      const shortSide: number = Math.min(this.layout.windowWidthVp, this.layout.windowHeightVp);
       const popupCap: number = shortSide * 0.9 - 16;
       return Math.max(240, Math.round(Math.min(bottomCap, popupCap)));
     }
@@ -140,7 +139,7 @@ export struct ChapterSheet {
                 if (index === this.activeChapterIndex()) {
                   SymbolGlyph($r('sys.symbol.waveform'))
                     .fontSize(16)
-                    .fontColor([this.themePrimary])
+                    .fontColor([this.theme.themePrimary])
                     .width(24)
                 } else {
                   Text(`${index + 1}`)
@@ -152,7 +151,7 @@ export struct ChapterSheet {
                 Text(chapter.title)
                   .fontSize(14)
                   .fontColor(index === this.activeChapterIndex()
-                    ? this.themePrimary
+                    ? this.theme.themePrimary
                     : $r('sys.color.font_primary'))
                   .maxLines(1)
                   .textOverflow({ overflow: TextOverflow.Ellipsis })
@@ -160,7 +159,7 @@ export struct ChapterSheet {
                 Text(formatChapterTime(chapter.from))
                   .fontSize(12)
                   .fontColor(index === this.activeChapterIndex()
-                    ? this.themePrimary
+                    ? this.theme.themePrimary
                     : $r('sys.color.font_secondary'))
               }
               .width('100%')
@@ -169,7 +168,7 @@ export struct ChapterSheet {
             .onClick((): void => {
               // 点行跳到该章节起点；弹层收起回播放页（点击目标明确，无需停留）
               this.player.seek(chapter.from);
-              this.showSheet = false;
+              this.onRequestClose();
             })
           }, (chapter: VideoChapter, index: number): string => `${index}_${chapter.from}_${chapter.title}`)
         }

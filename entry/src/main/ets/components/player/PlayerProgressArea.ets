@@ -32,14 +32,10 @@ import { ShimmerProgressBar } from './ShimmerProgressBar';
 import { PulseDotProgressBar } from './PulseDotProgressBar';
 import { WaveBarsProgressBar } from './WaveBarsProgressBar';
 import { ProgressMath, PROGRESS_MARK_WIDTH_VP, PROGRESS_MARK_HEIGHT_VP, PROGRESS_MARK_COLOR } from './ProgressMath';
-import {
-  STORE_CURRENT_TRACK,
-  STORE_PROGRESS,
-  STORE_DURATION,
-  STORE_PROGRESS_STYLE,
-  STORE_VIDEO_CHAPTERS,
-  STORE_CHAPTERS_ENTRY_ENABLED
-} from '../../common/Constants';
+import { LayoutState } from '../../common/state/LayoutState';
+import { PlayerState } from '../../common/state/PlayerState';
+import { PlayerOverlayState } from '../../common/state/PlayerOverlayState';
+import { UiSettingsState } from '../../common/state/UiSettingsState';
 
 function formatTime(totalSeconds: number): string {
   const s: number = Math.max(0, Math.floor(totalSeconds));
@@ -48,39 +44,71 @@ function formatTime(totalSeconds: number): string {
   return `${m}:${r < 10 ? '0' : ''}${r}`;
 }
 
-/** 进度插值时长（ms）：STORE_PROGRESS 按 500ms 分桶推送，插值略长避免步进感 */
+/** 进度插值时长（ms）：progress 按 500ms 分桶推送，插值略长避免步进感 */
 const PROGRESS_TWEEN_MS: number = 520;
 /** 判定「大跳」的阈值（秒）：超过视为 seek / 切歌，直接落位不做扫动 */
 const PROGRESS_JUMP_SEC: number = 2;
 
-@Component
+@ComponentV2
 export struct PlayerProgressArea {
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  layout: LayoutState = LayoutState.instance();
+  playerState: PlayerState = PlayerState.instance();
+  overlayState: PlayerOverlayState = PlayerOverlayState.instance();
+  settings: UiSettingsState = UiSettingsState.instance();
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+
   /** 播放进度（秒，500ms 分桶推送）：只读订阅，播放内核 MusicPlayer 唯一写入 */
-  @StorageProp(STORE_PROGRESS) @Watch('onProgressTick') progress: number = 0;
-  @StorageProp(STORE_DURATION) duration: number = 0;
-  @StorageProp(STORE_CURRENT_TRACK) currentTrack: Track | null = null;
+  @Computed
+  get progress(): number {
+    return this.playerState.progress;
+  }
+
+  @Computed
+  get duration(): number {
+    return this.playerState.duration;
+  }
+
+  @Computed
+  get currentTrack(): Track | null {
+    return this.playerState.currentTrack;
+  }
+
   /**
    * 播放页进度条样式（设置页镜像）：SHIMMER（流光）/ PULSE（波点）/ WAVE（频谱）
    * 走自绘分支，其余取值（含未知值）回落经典 Slider —— 交互契约四档一致。
    */
-  @StorageProp(STORE_PROGRESS_STYLE) progressStyle: string = '';
+  @Computed
+  get progressStyle(): string {
+    return this.overlayState.progressStyle;
+  }
+
   /**
    * 当前曲目章节分段（ChapterStore 按曲写入）：驱动四款进度条的刻度层；
    * 只在切歌/加载完成时变化，不影响本组件 500ms 进度重渲染节奏。
    */
-  @StorageProp(STORE_VIDEO_CHAPTERS) chapters: VideoChapter[] = [];
+  @Computed
+  get chapters(): VideoChapter[] {
+    return this.playerState.videoChapters;
+  }
+
   /** 「分段列表」入口开关（设置页镜像，默认关）：关 = 进度条不画分段刻度 */
-  @StorageProp(STORE_CHAPTERS_ENTRY_ENABLED) chaptersEntryEnabled: boolean = false;
+  @Computed
+  get chaptersEntryEnabled(): boolean {
+    return this.settings.chaptersEntryEnabled;
+  }
+
   /** 拖动隔离：拖动中滑块显示 dragValue，松手恢复跟随插值进度 */
-  @State dragging: boolean = false;
-  @State dragValue: number = 0;
+  @Local dragging: boolean = false;
+  @Local dragValue: number = 0;
   /** 进度条平滑显示值（本动画独占）：播放中由 onProgressTick 插值驱动 */
-  @State sliderValue: number = 0;
+  @Local sliderValue: number = 0;
   /** 进度条拖拽反馈缩放（本动画独占） */
-  @State trackScale: number = 1;
+  @Local trackScale: number = 1;
   /** 经典 Slider 分支叠加层实测宽度（vp）：刻度定位数据源 */
-  @State classicMarkWidth: number = 0;
+  @Local classicMarkWidth: number = 0;
 
   private player: MusicPlayer = MusicPlayer.getInstance();
 
@@ -118,7 +146,8 @@ export struct PlayerProgressArea {
    * 滑块匀速连续推进而非半秒一跳；拖动中不插值（滑块跟手指）；
    * 大跳（seek / 切歌）duration 0 直接落位。
    */
-  private onProgressTick(): void {
+  @Monitor('progress')
+  private onProgressTick(mon: IMonitor): void {
     if (this.dragging) {
       return;
     }

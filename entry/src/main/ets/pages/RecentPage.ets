@@ -20,7 +20,8 @@
  * 不随内容滚出视口。
  */
 
-import { Track, ITEM_DISPLAY_LIST, ITEM_DISPLAY_GRID } from '../model/MusicModels';
+import { Track, ITEM_DISPLAY_GRID, ITEM_DISPLAY_WIDE } from '../model/MusicModels';
+import { ITEM_WIDE_CARD_EDGE } from '../common/constants/ItemWideCardTokens';
 import { LibraryStore } from '../service/LibraryStore';
 import { MusicPlayer } from '../player/MusicPlayer';
 import { TrackItem } from '../components/TrackItem';
@@ -34,18 +35,14 @@ import {
 import { HdsNavDestination, BottomBuilderShowType } from '@kit.UIDesignKit';
 import { HdsTitleBarStyle } from '../utils/HdsTitleBarStyle';
 import {
-  STORE_LIBRARY_REV,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_ITEM_DISPLAY_STYLE,
   RESUME_MIN_SEC,
   RESUME_TAIL_SEC,
-  CONTENT_END_OFFSET,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE,
-  STORE_THEME_DEEP
+  CONTENT_END_OFFSET
 } from '../common/Constants';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { SignalsState } from '../common/state/SignalsState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
 import {
   PairOf,
   PairDataSource,
@@ -82,7 +79,7 @@ function pairKeyOf(pair: PairOf<Track>): string {
   return `${pair.first.id}|${pair.second !== null ? pair.second.id : 'x'}`;
 }
 
-@Component
+@ComponentV2
 export struct RecentPage {
   /**
    * 列表已揭示的曲目切片（PlaylistDetail 同款前端分页）：
@@ -90,7 +87,7 @@ export struct RecentPage {
    * RECENT_REVEAL_PAGE_SIZE 条；refresh() 重载时保留已揭示的条数（至少一批），
    * 移除 / 新增记录后列表不跳回第一批。
    */
-  @State tracks: Track[] = [];
+  @Local tracks: Track[] = [];
   /** 最近播放全量（读取真源）：播放全部 / 条数文案 / 空态判断都按全量算 */
   private allTracks: Track[] = [];
   /**
@@ -124,25 +121,46 @@ export struct RecentPage {
       (this.listScroller.currentOffset()?.yOffset ?? 0) / MaterialTokens.TITLE_BLUR_END_VP);
   }
 
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  signals: SignalsState = SignalsState.instance();
+  uiSettings: UiSettingsState = UiSettingsState.instance();
+
   /**
    * 媒体库版本号：Storage 的写入是异步落盘，若本页在写入完成前就渲染过，
    * 只靠 aboutToAppear 那一次读取会一直停在空态。订阅版本号后，
    * 任何播放记录变更（新增 / 删除 / 清空）都会把本页重新拉一次。
    */
-  @StorageLink(STORE_LIBRARY_REV) @Watch('onLibraryChanged') libraryRev: number = 0;
+  @Computed get libraryRev(): number {
+    return this.signals.libraryRev;
+  }
   /** 状态栏高度（vp）：标题栏要整体落在状态栏下方，由本页自己顶下来 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：NavDestination 默认扩到屏幕底，列表末尾要自己让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
 
   /** 主题色运行时值：「播放全部」按钮浅底 / 主色 / 深字跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+  @Computed get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时条目两列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /** 横屏宽屏（窗口 ≥600vp 的横屏）时条目两列显示；竖屏 / 窄窗口单列不变 */
   private isTwoCol(): boolean {
@@ -150,11 +168,18 @@ export struct RecentPage {
   }
 
   /** 条目展示（外观设置「条目展示」）：长条（默认）/ 大封面双列网格 */
-  @StorageProp(STORE_ITEM_DISPLAY_STYLE) itemDisplay: string = ITEM_DISPLAY_LIST;
+  @Computed get itemDisplay(): string {
+    return this.uiSettings.itemDisplayStyle;
+  }
 
   /** 大封面模式：条目以双列网格卡（TrackCard）渲染，竖屏 / 横屏均双列 */
   private isGrid(): boolean {
     return this.itemDisplay === ITEM_DISPLAY_GRID;
+  }
+
+  /** 16:9 长条卡片模式（长条型布局，TrackItem 内部切宽卡片） */
+  private isWide(): boolean {
+    return this.itemDisplay === ITEM_DISPLAY_WIDE;
   }
   private player: MusicPlayer = MusicPlayer.getInstance();
 
@@ -167,7 +192,7 @@ export struct RecentPage {
    * 子页转场的横移量（相对页面自身宽度）：常驻 '0%'，
    * 转场代理里按 push/pop 方向临时改写（见 navTransitionDelegate）。
    */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，
@@ -212,7 +237,9 @@ export struct RecentPage {
     return undefined;
   }
 
-  onLibraryChanged(): void {
+  /** 媒体库版本号变化（@SyncMonitor 入口，V2）：任何播放记录变更重拉本页 */
+  @SyncMonitor('libraryRev')
+  onLibraryChanged(m: IMonitor): void {
     this.refresh();
   }
 
@@ -472,6 +499,7 @@ export struct RecentPage {
       TrackItem({
         track: pair.first,
         entranceIndex: pIndex * 2,
+        inlineCard: this.isWide(),
         heardText: this.heardTextOf(pair.first),
         onPlay: (tr: Track): void => {
           this.player.playRecentFromHistory(tr);
@@ -482,6 +510,7 @@ export struct RecentPage {
         TrackItem({
           track: pair.second,
           entranceIndex: pIndex * 2 + 1,
+          inlineCard: this.isWide(),
           heardText: this.heardTextOf(pair.second),
           onPlay: (tr: Track): void => {
             this.player.playRecentFromHistory(tr);
@@ -494,6 +523,10 @@ export struct RecentPage {
       }
     }
     .width('100%')
+    .padding({
+      left: this.isWide() ? ITEM_WIDE_CARD_EDGE : 0,
+      right: this.isWide() ? ITEM_WIDE_CARD_EDGE : 0
+    })
   }
 
   /** 单列行（ListItem 内容） */

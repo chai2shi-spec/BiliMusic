@@ -19,13 +19,6 @@
  * 滚动驱动自绘渐变模糊层（内容不足一屏时进度恒 0，透明无副作用）。
  */
 
-import {
-  STORE_LOGIN_REV,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_DEEP,
-  STORE_THEME_SURFACE
-} from '../common/Constants';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { NAV_TRANSITION_MS } from '../common/constants/InteractionConstants';
@@ -42,39 +35,63 @@ import { copyText } from '../utils/ClipboardUtil';
 import { getLoginUser, isLoggedIn, isLoginStale, refreshLoginUser, LoginUser } from '../service/LoginStore';
 import { NavStackHolder } from '../service/NavStackHolder';
 import { LoginRouteParam } from '../service/NavRouteParams';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { SignalsState } from '../common/state/SignalsState';
 
 /** 头像边长（vp）：比设置页账户行的 44 大一档，让本页身份区成为视觉焦点 */
 const MEMBER_AVATAR_SIZE: number = 56;
 /** 权益占位图标圆底边长（vp） */
 const RIGHT_ICON_SIZE: number = 36;
 
-@Component
+@ComponentV2
 export struct MemberPage {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  signals: SignalsState = SignalsState.instance();
   /** 状态栏高度（vp）：内容首部让开标题栏（safeTop + 56） */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：内容末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
 
   /** 入口图标 / 强调文字统一走主题色对（与设置页一致：surface 底 + deep 字） */
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
+  @Computed
+  get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
 
   /**
    * 登录态：登录 / 退出 / 失效都会 bump 这个版本号。
    * 本页可能被「点去登录」推到登录页之上，返回时靠它刷新 UID。
    */
-  @StorageProp(STORE_LOGIN_REV) @Watch('onLoginRevChanged') loginRev: number = 0;
+  @Computed
+  get loginRev(): number {
+    return this.signals.loginRev;
+  }
 
-  @State loginUser: LoginUser | null = null;
-  @State loginStale: boolean = false;
+  @Local loginUser: LoginUser | null = null;
+  @Local loginStale: boolean = false;
 
   /**
    * 子页转场的横移量（相对页面自身宽度）：常驻 '0%'，
    * 转场代理里按 push/pop 方向临时改写（见 navTransitionDelegate）。
    */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   private memberScroller: Scroller = new Scroller();
   /** 自绘顶栏模糊层进度更新器（滚动高频回调命令式驱动，不标 @State） */
@@ -96,7 +113,8 @@ export struct MemberPage {
     }, 0);
   }
 
-  onLoginRevChanged(): void {
+  @SyncMonitor('loginRev')
+  onLoginRevChanged(m: IMonitor): void {
     this.refreshLoginUi();
   }
 

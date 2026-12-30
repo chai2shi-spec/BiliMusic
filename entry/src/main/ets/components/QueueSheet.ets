@@ -7,12 +7,13 @@
  * 长按拖动排序：LazyForEach.onMove 官方拖拽路线（长按 ≥500ms 浮起，
  * 拖到列表边缘自动滚动，松手落位动画）；落手双写 —— 本地 queueSource.move
  * 先行（保落位动画：回调内必须同步改数据源且仅顺序变化），再经
- * player.moveQueueItem 写穿唯一真值（syncQueue → STORE_QUEUE → @Watch
+ * player.moveQueueItem 写穿唯一真值（syncQueue → STORE_QUEUE → @Monitor
  * reload，与先行 move 内容一致，幂等）。播放中的曲目可拖（不中断播放，
  * currentIndex 由 moveQueueItem 按当前曲 id 重对准）。
  *
- * 宿主约定：bindSheet 挂载本组件，并把弹层开关以 @Link showSheet 传入——
- * 点条目播放 / 清空列表后由内容侧置 false 关闭弹层。
+ * 宿主约定：bindSheet 挂载本组件，弹层开关以 @Param showSheet 传入，
+ * 关闭回调用 @Event onRequestClose 传出 —— 点条目播放 / 清空列表后由
+ * 内容侧请求宿主关闭弹层。
  */
 
 import { Track, RepeatMode } from '../model/MusicModels';
@@ -21,7 +22,8 @@ import { toThumbUrl } from '../utils/TextUtil';
 import { ArrayDataSource } from '../utils/ArrayDataSource';
 import { CoverImage } from './CoverImage';
 import { showConfirm } from './AppAlertDialog';
-import { STORE_CURRENT_TRACK, STORE_QUEUE, STORE_REPEAT_MODE, STORE_THEME_PRIMARY } from '../common/Constants';
+import { ThemeState } from '../common/state/ThemeState';
+import { PlayerState } from '../common/state/PlayerState';
 
 const REPEAT_CYCLE: RepeatMode[] = [
   RepeatMode.NONE,
@@ -73,20 +75,29 @@ export function nextRepeatMode(mode: RepeatMode): RepeatMode {
   return REPEAT_CYCLE[(idx + 1) % REPEAT_CYCLE.length];
 }
 
-@Component
+@ComponentV2
 export struct QueueSheet {
-  // 队列经 MusicPlayer.syncQueue() 整表重赋值（从不原地改），@Watch 触发即整表重载
-  @StorageLink(STORE_QUEUE) @Watch('onQueueChanged') queue: Track[] = [];
-  @StorageLink(STORE_CURRENT_TRACK) currentTrack: Track | null = null;
-  @StorageLink(STORE_REPEAT_MODE) repeatMode: RepeatMode = RepeatMode.NONE;
+  // 队列经 MusicPlayer.syncQueue() 整表重赋值（从不原地改），@Monitor 触发即整表重载
+  playerState: PlayerState = PlayerState.instance();
+  @Computed get queue(): Track[] {
+    return this.playerState.queue;
+  }
+  @Computed get currentTrack(): Track | null {
+    return this.playerState.currentTrack;
+  }
+  @Computed get repeatMode(): RepeatMode {
+    return this.playerState.repeatMode;
+  }
   /**
-   * 宿主的弹层开关：点条目 / 清空后由本组件置 false 关闭。
-   * @Watch 双覆盖之一：bindSheet 内容复用（关闭不销毁）时 aboutToAppear 不会
-   * 再次触发，靠这里在每次「打开」瞬间重新定位到当前曲。
+   * 宿主的弹层开关（@Param 只读）：点条目 / 清空后经 @Event onRequestClose
+   * 请求宿主关闭。@Monitor 双覆盖之一：bindSheet 内容复用（关闭不销毁）时
+   * aboutToAppear 不会再次触发，靠这里在每次「打开」瞬间重新定位到当前曲。
    */
-  @Link @Watch('onShowSheetChanged') showSheet: boolean;
-  /** 主题色主色：弹层内图标 / 当前曲目高亮跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Param showSheet: boolean = false;
+  /** 关闭请求回调：内容侧请求宿主把弹层开关置 false */
+  @Event onRequestClose: () => void = (): void => {};
+  /** 主题色主色：弹层内图标 / 当前曲目高亮跟随切色刷新（V2 域类订阅） */
+  theme: ThemeState = ThemeState.instance();
 
   private player: MusicPlayer = MusicPlayer.getInstance();
   /** LazyForEach 数据源：reload 整表替换（队列每变必整表重赋值，无局部刷新需求） */
@@ -98,8 +109,8 @@ export struct QueueSheet {
 
   aboutToAppear(): void {
     this.queueSource.reload(this.queue);
-    // @Watch 双覆盖之二：bindSheet builder 在 showSheet 已为 true 后才创建，
-    // 首次打开 @Watch 不触发，靠这里兜底定位。
+    // @Monitor 双覆盖之二：bindSheet builder 在 showSheet 已为 true 后才创建，
+    // 首次打开 @Monitor 不触发，靠这里兜底定位。
     this.scheduleScrollToCurrent();
   }
 
@@ -110,11 +121,13 @@ export struct QueueSheet {
     }
   }
 
-  private onQueueChanged(): void {
+  @Monitor('queue')
+  onQueueChanged(mon: IMonitor): void {
     this.queueSource.reload(this.queue);
   }
 
-  private onShowSheetChanged(): void {
+  @Monitor('showSheet')
+  onShowSheetChanged(mon: IMonitor): void {
     if (this.showSheet) {
       this.scheduleScrollToCurrent();
     }
@@ -189,7 +202,7 @@ export struct QueueSheet {
       confirmText: '清除',
       onConfirm: (): void => {
         this.player.clearQueue();
-        this.showSheet = false;
+        this.onRequestClose();
         this.toast('播放列表已清除');
       }
     });
@@ -217,10 +230,10 @@ export struct QueueSheet {
         Row({ space: 4 }) {
           SymbolGlyph(modeIconOf(this.repeatMode))
             .fontSize(14)
-            .fontColor([this.themePrimary])
+            .fontColor([this.theme.themePrimary])
           Text(repeatLabelOf(this.repeatMode))
             .fontSize(12)
-            .fontColor(this.themePrimary)
+            .fontColor(this.theme.themePrimary)
         }
         .padding({ left: 12, right: 12, top: 4, bottom: 4 })
         .borderRadius(12)
@@ -233,7 +246,7 @@ export struct QueueSheet {
         if (this.queue.length > 0) {
           Text('清除列表')
             .fontSize(13)
-            .fontColor(this.themePrimary)
+            .fontColor(this.theme.themePrimary)
             .padding({ left: 10, right: 2, top: 4, bottom: 4 })
             .onClick((): void => {
               this.confirmClearQueue();
@@ -260,7 +273,7 @@ export struct QueueSheet {
                 if (track.id === this.currentTrackId()) {
                   SymbolGlyph($r('sys.symbol.waveform'))
                     .fontSize(16)
-                    .fontColor([this.themePrimary])
+                    .fontColor([this.theme.themePrimary])
                     .width(24)
                 } else {
                   Text(`${index + 1}`)
@@ -310,7 +323,7 @@ export struct QueueSheet {
               } else {
                 this.player.playTrack(track);
               }
-              this.showSheet = false;
+              this.onRequestClose();
             })
           }, (track: Track): string => track.id)
           // 长按拖动排序（见 onItemMove）：onMove 是长按手势（≥500ms），

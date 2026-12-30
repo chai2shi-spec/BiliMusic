@@ -46,7 +46,8 @@
 
 import * as BilibiliApi from '../api/BilibiliApi';
 import { SpaceVideo } from '../api/BilibiliApi';
-import { Playlist, Track, buildTrack, ITEM_DISPLAY_LIST, ITEM_DISPLAY_GRID } from '../model/MusicModels';
+import { Playlist, Track, buildTrack, ITEM_DISPLAY_GRID, ITEM_DISPLAY_WIDE } from '../model/MusicModels';
+import { ITEM_WIDE_CARD_EDGE } from '../common/constants/ItemWideCardTokens';
 import { LibraryStore, UpSubscribeResult, PLAYLIST_MAX_ITEMS } from '../service/LibraryStore';
 import { UpSpaceCacheEntry, getUpSpaceCache, saveUpSpaceCache } from '../service/UpSpaceCacheStore';
 import { DownloadManager, DownloadStartResult, WIFI_ONLY_BLOCKED } from '../service/DownloadManager';
@@ -74,8 +75,10 @@ import { HeaderIconButton } from '../components/HeaderIconButton';
 import { filterTracksByKeyword } from '../utils/TrackFilter';
 import { common } from '@kit.AbilityKit';
 import { CustomContentDialog } from '@kit.ArkUI';
-import { CONTENT_END_OFFSET, STORE_SAFE_TOP, STORE_ITEM_DISPLAY_STYLE, STORE_THEME_PRIMARY, STORE_THEME_SURFACE, STORE_THEME_DEEP, STORE_THEME_ON, STORE_SELECT_ICONS_HINT_SHOWN, STORE_WINDOW_HEIGHT_VP } from '../common/Constants';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { CONTENT_END_OFFSET, STORE_SELECT_ICONS_HINT_SHOWN } from '../common/Constants';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
 import {
   PairOf,
   PairDataSource,
@@ -191,54 +194,59 @@ class UpSpaceCollectionCard {
   }
 }
 
-@Component
+@ComponentV2
 export struct UpSpacePage {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  uiSettings: UiSettingsState = UiSettingsState.instance();
+
   /** UP 主 id（进入本页的必填入参） */
-  @State upMid: string = '';
-  @State upName: string = '';
-  @State upFace: string = '';
-  @State fans: number = 0;
+  @Local upMid: string = '';
+  @Local upName: string = '';
+  @Local upFace: string = '';
+  @Local fans: number = 0;
   /** UP 投稿总数（card 的 archive_count，缓存持久化）；0 = 未知（旧缓存 / 卡片失败） */
-  @State archiveCount: number = 0;
-  /** @Watch 驱动列表数据源同步（见 reloadListSource）：三态渲染源任一变化都整表重载 */
-  @State @Watch('onListSourceChanged') tracks: Track[] = [];
-  @State loading: boolean = false;
-  @State loadingMore: boolean = false;
-  @State page: number = 1;
-  @State hasMore: boolean = true;
+  @Local archiveCount: number = 0;
+  /** @SyncMonitor 驱动列表数据源同步（见 syncListSource）：三态渲染源任一变化都整表重载 */
+  @Local tracks: Track[] = [];
+  @Local loading: boolean = false;
+  @Local loadingMore: boolean = false;
+  @Local page: number = 1;
+  @Local hasMore: boolean = true;
   /** 资料 / 列表是否都失败了（空态区分「没有投稿」与「拉不到」） */
-  @State loadFailed: boolean = false;
+  @Local loadFailed: boolean = false;
   /**
    * 失败原因（人话）。
    *
    * B 站的空间接口对匿名访问风控很严（-352 风控校验失败 / -799 请求过于频繁 / HTTP 412），
    * 把 code 显示出来才知道该等风控过去还是该换网络。
    */
-  @State failReason: string = '';
+  @Local failReason: string = '';
   /** 是否已订阅（进页面时按 upMid 查一次本地库） */
-  @State subscribed: boolean = false;
+  @Local subscribed: boolean = false;
   /** 订阅 / 拉新进行中：按钮禁用并显示「处理中…」 */
-  @State subBusy: boolean = false;
+  @Local subBusy: boolean = false;
   /** 进页自动拉新在途：期间下拉刷新 / 翻页让位（拉的就是同一份第一页，不叠加请求） */
   private autoPulling: boolean = false;
   /** 重试冷却中：按钮禁用（真正的门在 retryLocked 成员，状态只是给用户看的） */
-  @State retryCooling: boolean = false;
-  /** 下拉刷新进行中（Refresh 双向绑定 $$refreshing，forceRefresh 复位） */
-  @State refreshing: boolean = false;
+  @Local retryCooling: boolean = false;
+  /** 下拉刷新进行中（Refresh 双向绑定 !!refreshing，forceRefresh 复位） */
+  @Local refreshing: boolean = false;
   // ===== 投稿搜索（本地过滤 + B 站按 mid 过滤搜索，A+B 混合）=====
-  /** 搜索框文本：输入即本地过滤已加载列表（onChange 重算）；Enter/「搜索」触发 B 站搜索 */
-  @State @Watch('onListSourceChanged') searchKeyword: string = '';
-  /** 本地过滤结果（keyword 变化即时重算；keyword 为空 = 不过滤，此数组为空占位） */
-  @State @Watch('onListSourceChanged') filteredTracks: Track[] = [];
+  /** 搜索框文本：输入即本地过滤已加载列表（onChange 重算）；Enter/「搜索」触发 B 站搜索；@SyncMonitor 驱动列表数据源同步（见 syncListSource） */
+  @Local searchKeyword: string = '';
+  /** 本地过滤结果（keyword 变化即时重算；keyword 为空 = 不过滤，此数组为空占位）；@SyncMonitor 驱动列表数据源同步（见 syncListSource） */
+  @Local filteredTracks: Track[] = [];
   /** B 站搜索在途（footer 显示「正在 B 站搜索…」） */
-  @State remoteSearching: boolean = false;
+  @Local remoteSearching: boolean = false;
   /**
    * B 站搜索结果（**null = 不在远程搜索态**，这是态开关本体；
    * 非 null 时空数组也有效 = 「B 站确实没搜到该 UP 的相关投稿」）。
+   * @SyncMonitor 驱动列表数据源同步（见 syncListSource）。
    */
-  @State @Watch('onListSourceChanged') remoteResults: Track[] | null = null;
+  @Local remoteResults: Track[] | null = null;
   /** B 站搜索失败原因（人话，describeError 翻译；空串 = 没失败） */
-  @State remoteFailReason: string = '';
+  @Local remoteFailReason: string = '';
   /** 搜索竞态令牌：只认最新一次搜索/清除（照 SearchPage.searchToken 纪律，旧响应丢弃） */
   private searchToken: number = 0;
   private retryLocked: boolean = false;
@@ -246,21 +254,21 @@ export struct UpSpacePage {
 
   // ===== 「投稿 / 合集 / 系列」页签（合集/系列 = web-space 聚合物接口） =====
   /** 当前页签：'videos'（投稿，默认）/ 'seasons'（合集）/ 'series'（系列） */
-  @State spaceTab: string = 'videos';
+  @Local spaceTab: string = 'videos';
   /** 页签行可见（点封面切换）：true = 「投稿/合集/系列」替换「播放全部」操作行 */
-  @State tabRowVisible: boolean = false;
+  @Local tabRowVisible: boolean = false;
   /** 合集卡片（getUpSeasonsSeriesList 一次请求双列表，首次切页签懒加载） */
-  @State seasonCards: UpSpaceCollectionCard[] = [];
+  @Local seasonCards: UpSpaceCollectionCard[] = [];
   /** 系列卡片（与合集同源一次请求） */
-  @State seriesCards: UpSpaceCollectionCard[] = [];
+  @Local seriesCards: UpSpaceCollectionCard[] = [];
   /** 合集/系列列表在途（页签骨架） */
-  @State seasonsLoading: boolean = false;
+  @Local seasonsLoading: boolean = false;
   /** 合集/系列已成功加载（成功后不再重复请求；失败重试走 retrySeasonsSeries） */
-  @State seasonsLoaded: boolean = false;
-  @State seasonsFailed: boolean = false;
-  @State seasonsFailReason: string = '';
+  @Local seasonsLoaded: boolean = false;
+  @Local seasonsFailed: boolean = false;
+  @Local seasonsFailReason: string = '';
   /** 合集/系列重试冷却中（与投稿重试同款 4s 冷却） */
-  @State seasonsRetryCooling: boolean = false;
+  @Local seasonsRetryCooling: boolean = false;
   private seasonsRetryLocked: boolean = false;
   private seasonsRetryTimer: number = -1;
   /**
@@ -282,28 +290,28 @@ export struct UpSpacePage {
   private lastCollectPartial: boolean = false;
 
   /** 搜索态（L2，设计方案 §4.2）：点 🔍 进入，取消 / 返回键退出；搜索框非常驻 */
-  @State searchMode: boolean = false;
+  @Local searchMode: boolean = false;
 
   /**
    * ⋯ 标准菜单开关（bindMenu isShow 态驱动，API 11 重载）：点击 ⋯ 置 true，
-   * 菜单关闭后经 onDisappear 复位 false（V1 没有 $$ 对 bindMenu.isShow 的
+    * 菜单关闭后经 onDisappear 复位 false（bindMenu.isShow 没有
    * 双向绑定，手动复位是最稳写法；不复位会导致第二次点击 true→true 无变化、
    * 菜单再也弹不出）。⚠️ 只能在点击回调里置 true，不能在构建中置 true
    * （官方约束：菜单位置/形状会错）。
    */
-  @State moreMenuOpen: boolean = false;
+  @Local moreMenuOpen: boolean = false;
 
   // ===== 投稿多选（⋯ 菜单「选择投稿」进入，批量加入歌单 / 下载） =====
   /** 多选模式：true = 已进入多选，点投稿切换选中、操作行整行换层为多选动作行 */
-  @State selecting: boolean = false;
+  @Local selecting: boolean = false;
   /**
    * 选中投稿 id 集（track.id = bvid）。切换一律**整表重赋值**（不用 push/splice
-   * 原地改）：@State 对数组重赋值的观测路径最稳，配合 TrackItem/TrackCard 的
-   * selected @Prop 逐条驱动勾选回显。
+   * 原地改）：@Local 对数组重赋值的观测路径最稳，配合 TrackItem/TrackCard 的
+   * selected @Param 逐条驱动勾选回显。
    */
-  @State selectedIds: string[] = [];
+  @Local selectedIds: string[] = [];
   /** 多选批量下载串行入队进行中（防重复点击：再点「下载」提示稍候） */
-  @State downloadingSelected: boolean = false;
+  @Local downloadingSelected: boolean = false;
   /** 「加入歌单」弹窗曲目（「⋯」单曲 / 多选批量共用一个弹窗） */
   private pickerTracks: Track[] = [];
   /** 弹窗打开时的可加歌单快照（「新建歌单并加入」的重名检查基于它即可） */
@@ -316,22 +324,54 @@ export struct UpSpacePage {
    */
   private playlistPickerController: CustomDialogController | undefined = undefined;
 
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  /** 安全区顶部（Index 常驻回写）：头部区沉浸式让位 */
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
 
   /** 主题色运行时值：操作按钮与订阅按钮跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+
   /**
    * 窗口高（vp，Index 常驻回写）：弹窗正文列表的高度上限在矮窗口
    * （Pura X 折叠外屏 326×326 等）按窗口高 90% 收口防截断，
    * 见 dialogBodyMaxHeightVp。
    */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
+
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+
+  @Computed
+  get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
+
+  @Computed
+  get themeOn(): string {
+    return this.theme.themeOn;
+  }
+
+  /** 当前断点（跟随窗口尺寸切换，Index 常驻回写） */
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时投稿条目两列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /** 横屏宽屏（窗口 ≥600vp 的横屏）时条目两列显示；竖屏 / 窄窗口单列不变 */
   private isTwoCol(): boolean {
@@ -339,11 +379,19 @@ export struct UpSpacePage {
   }
 
   /** 条目展示（外观设置「条目展示」）：长条（默认）/ 大封面双列网格 */
-  @StorageProp(STORE_ITEM_DISPLAY_STYLE) itemDisplay: string = ITEM_DISPLAY_LIST;
+  @Computed
+  get itemDisplay(): string {
+    return this.uiSettings.itemDisplayStyle;
+  }
 
   /** 大封面模式：投稿以双列网格卡（TrackCard）渲染，竖屏 / 横屏均双列 */
   private isGrid(): boolean {
     return this.itemDisplay === ITEM_DISPLAY_GRID;
+  }
+
+  /** 16:9 长条卡片模式（长条型布局，TrackItem 内部切宽卡片） */
+  private isWide(): boolean {
+    return this.itemDisplay === ITEM_DISPLAY_WIDE;
   }
   /**
    * UP 资料头部区实测高（vp，bottomBuilder 内层根节点 onAreaChange 回写，随元信息行数浮动）。
@@ -352,15 +400,15 @@ export struct UpSpacePage {
    * headerAreaHeight > 0（barTotalHeight() 恒 > 0 不能当门控），即头部区首次实测
    * 完成后才挂载列表，保证让位量含头部实测高。
    */
-  @State headerAreaHeight: number = 0;
+  @Local headerAreaHeight: number = 0;
   /** 投稿列表滚动控制器：bindToScrollable 绑给 HDS 标题栏驱动滚动模糊 */
   private listScroller: Scroller = new Scroller();
   /** 合集/系列卡片列表滚动控制器：非投稿页签时接管滚动模糊联动与顶部渐变校准 */
   private seasonsScroller: Scroller = new Scroller();
   /**
    * 列表数据源：LazyForEach 驱动源，与 displayTracks()
-   * 三态保持同步 —— 三态 @State（tracks / filteredTracks / remoteResults /
-   * searchKeyword）都挂 @Watch，任一变化走 reloadListSource 整表重载
+   * 三态保持同步 —— 三态 @Local（tracks / filteredTracks / remoteResults /
+   * searchKeyword）都挂 @SyncMonitor，任一变化走 syncListSource 整表重载
    * （reload 语义与三态切换天然匹配：切态必是整表换源）。
    */
   private trackSource: ArrayDataSource<Track> = new ArrayDataSource<Track>([]);
@@ -386,7 +434,7 @@ export struct UpSpacePage {
 
   /**
    * 自绘顶栏渐变模糊层进度更新器 + 校准（四页签同款）：onDidScroll / onScrollStop
-   * 命令式驱动 opacity（不标 @State，滚动高频回调零重建）；yOffset 0 →
+    * 命令式驱动 opacity（不标 @Local，滚动高频回调零重建）；yOffset 0 →
    * TITLE_BLUR_END_VP 线性映射 0 → 1（updater 内截断，边缘回弹负偏移归零）。
    */
   private topBlurUpdater: TopBlurProgressUpdater = new TopBlurProgressUpdater();
@@ -400,7 +448,7 @@ export struct UpSpacePage {
 
   private player: MusicPlayer = MusicPlayer.getInstance();
   /** 子页转场横移量：常驻 '0%'，转场代理按 push/pop 临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，
@@ -753,9 +801,13 @@ export struct UpSpacePage {
       // hasMore 按原始返回长度判定：去重后变短只说明页界有重叠，不代表没有下一页；
       // page 即使本页全被去重也要推进，否则会在同一页上死循环。
       this.hasMore = vlist.length >= this.pageSize();
+      // @Local 整表重赋值（不用原地 push）：@SyncMonitor 只对重赋值可靠触发，
+      // 追加后重载由 @SyncMonitor('tracks') → syncListSource 驱动。
+      const appended: Track[] = this.tracks;
       for (let i = 0; i < fresh.length; i++) {
-        this.tracks.push(fresh[i]);
+        appended.push(fresh[i]);
       }
+      this.tracks = appended;
       // 翻页追加后重跑本地过滤：新进来的条目才能出现在过滤视图里
       this.applyLocalFilter();
       this.loadFailed = false;
@@ -990,8 +1042,8 @@ export struct UpSpacePage {
     return this.tracks;
   }
 
-  /** 三态渲染源任一变化（@Watch）：同步列表数据源（整表重载 + 两列视图 sync） */
-  private onListSourceChanged(): void {
+  /** 三态渲染源任一变化（@SyncMonitor）：同步列表数据源（整表重载 + 两列视图 sync） */
+  private syncListSource(): void {
     // 渲染源整表换源时退出多选：选区引用的是旧源条目（过滤词变了 / 远程结果
     // 到了 / 刷新换列表），跨态保留选区会把用户看不见的条目悄悄加进歌单。
     if (this.selecting) {
@@ -999,6 +1051,26 @@ export struct UpSpacePage {
     }
     this.trackSource.reload(this.displayTracks());
     this.trackPairs.sync();
+  }
+
+  @SyncMonitor('tracks')
+  onTracksSourceChanged(m: IMonitor): void {
+    this.syncListSource();
+  }
+
+  @SyncMonitor('searchKeyword')
+  onSearchKeywordSourceChanged(m: IMonitor): void {
+    this.syncListSource();
+  }
+
+  @SyncMonitor('filteredTracks')
+  onFilteredTracksSourceChanged(m: IMonitor): void {
+    this.syncListSource();
+  }
+
+  @SyncMonitor('remoteResults')
+  onRemoteResultsSourceChanged(m: IMonitor): void {
+    this.syncListSource();
   }
 
   /**
@@ -1017,7 +1089,7 @@ export struct UpSpacePage {
    * · 远程结果只对「发起搜索时的关键词」有效，输入已变，旧结果不能继续顶着
    *   显示（也不能顶着显示 200ms）；在途请求一律作废。
    * · 本地过滤防抖：已加载投稿每键同步过滤 + LazyForEach 整表重载
-   *   （onListSourceChanged → trackSource.reload）有卡顿风险。防抖回调读
+   *   （syncListSource → trackSource.reload）有卡顿风险。防抖回调读
    *   当刻 this.searchKeyword（不捕获旧词），幂等。
    */
   private onKeywordChanged(): void {
@@ -1679,7 +1751,7 @@ export struct UpSpacePage {
   /**
     * 大封面网格配对行（ListItem 内容）：LazyForEach / ForEach 双渲染路径共用。
    * 选择态在这读取（DownloadsPage.GroupContent 同款）：ForEach 路径随页面
-   * @State 重跑 builder 就地更新勾选；LazyForEach 路径仅在非多选态挂载，
+    * @Local 重跑 builder 就地更新勾选；LazyForEach 路径仅在非多选态挂载，
    * 选择态恒为关。
    */
   @Builder
@@ -1741,6 +1813,7 @@ export struct UpSpacePage {
       TrackItem({
         track: pair.first,
         entranceIndex: pIndex * 2,
+        inlineCard: this.isWide(),
         onPlay: (tr: Track): void => {
           // 先查后分流：多 P 合集跳合集详情页，单曲回落直接播放
           openCollectionOrPlay(tr, this.player);
@@ -1756,6 +1829,7 @@ export struct UpSpacePage {
         TrackItem({
           track: pair.second,
           entranceIndex: pIndex * 2 + 1,
+          inlineCard: this.isWide(),
           onPlay: (tr: Track): void => {
             // 先查后分流：多 P 合集跳合集详情页，单曲回落直接播放
             openCollectionOrPlay(tr, this.player);
@@ -1773,6 +1847,10 @@ export struct UpSpacePage {
       }
     }
     .width('100%')
+    .padding({
+      left: this.isWide() ? ITEM_WIDE_CARD_EDGE : 0,
+      right: this.isWide() ? ITEM_WIDE_CARD_EDGE : 0
+    })
   }
 
   /**
@@ -1799,12 +1877,12 @@ export struct UpSpacePage {
   /**
    * 大封面网格列表条目区（build() 抽出）。条目渲染的非多选 / 多选双路径纪律
    * （三个 *TrackItems 共用）：非多选走 LazyForEach，多选走 ForEach ——
-   * LazyForEach 只认数据源通知，@Prop 选择态不随页面 @State 同步
+   * LazyForEach 只认数据源通知，@Param 选择态不随页面 @Local 同步
    * （勾选不亮、「⋯」不隐、点击仍走 onPlay），多选必须 ForEach ——
-   * 随页面 @State 重跑 itemGenerator 就地更新（DownloadsPage 多选同因）；
+   * 随页面 @Local 重跑 itemGenerator 就地更新（DownloadsPage 多选同因）；
    * 进出多选切换渲染控件的一次性整表重建视为模式转场。
    * 渲染源走 displayTracks() 三态切换（远程搜索结果 / 本地过滤结果 / 全量已加载），
-   * @Watch（onListSourceChanged）把三态 @State 的变化同步进
+   * @SyncMonitor 把三态 @Local 的变化同步进
    * trackSource / trackPairs，按需建行、翻页不全量重建。
    */
   @Builder
@@ -1916,7 +1994,7 @@ export struct UpSpacePage {
   /**
    * 头部区元信息行：粉丝数 + 投稿数 / 订阅状态。
    *
-   * 用方法而不是预计算的 @State 字段（与 PlaylistDetail 的做法不同，是刻意的）：
+    * 用方法而不是预计算的 @Local 字段（与 PlaylistDetail 的做法不同，是刻意的）：
     * 本页的粉丝数 / 投稿数 / 订阅状态在 loadCard、loadPage、subscribe 三处各自变化，
     * 预计算要在每个点都记得刷新一次，漏一处就显示旧值。
    * 这里是纯字符串拼接，直接调方法永远拿到最新值。
@@ -2608,7 +2686,7 @@ export struct UpSpacePage {
              // 下拉刷新：缓存策略下进页不联网，这里是本页仅存的
              // 显式刷新出口。Refresh 只包列表（SearchPage 同款），
              // 系统默认刷新头即可；layoutWeight 移交 Refresh，内层 List 补 height('100%')。
-            Refresh({ refreshing: $$this.refreshing }) {
+            Refresh({ refreshing: !!this.refreshing }) {
               List({ scroller: this.listScroller }) {
                 // 顶部空白占位条目（下载页同款）：列表视口铺满全屏，条目起始位置在
                 // 屏幕顶端（y=0）。占位高度 = 标题栏总让位量（barTotalHeight：

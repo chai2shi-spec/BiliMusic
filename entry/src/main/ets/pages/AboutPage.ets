@@ -7,7 +7,6 @@
  * 侧滑返回是 Navigation 级能力，不受影响。
  */
 
-import { STORE_SAFE_BOTTOM, STORE_SAFE_TOP } from '../common/Constants';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { NAV_TRANSITION_MS } from '../common/constants/InteractionConstants';
@@ -23,6 +22,8 @@ import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
 import { BarNarrowShell } from '../components/BarNarrowShell';
+import { LayoutState } from '../common/state/LayoutState';
+import { CONTENT_END_OFFSET } from '../common/Constants';
 
 /** App 图标显示边长（vp）与圆角（vp）：圆角比例对齐系统图标遮罩 */
 const APP_ICON_SIZE: number = 88;
@@ -34,16 +35,28 @@ const SOURCE_URL_BBPLAYER: string = 'https://github.com/bbplayer-app/BBPlayer';
 const SOURCE_URL_LX_MUSIC: string = 'https://github.com/lyswhut/lx-music-mobile';
 const SOURCE_URL_TAGREC: string = 'https://github.com/yunomega/Bilibili-Gate-TagRec';
 
-@Component
+@ComponentV2
 export struct AboutPage {
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
   /** 状态栏高度（vp）：HDS 标题栏 avoidLayoutSafeArea 后栏顶 = safeTop，内容让位量要含它 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：内容末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 应用版本号（如「版本：1.0.2」）：从 bundleManager 读，跟着 app.json5 走，不在页面里写死 */
-  @State appVersion: string = '';
+  @Local appVersion: string = '';
   /** 滚动控制器：bindToScrollable 绑给 HDS 标题栏，滚动模糊效果依赖此绑定 */
   private aboutScroller: Scroller = new Scroller();
 
@@ -64,7 +77,7 @@ export struct AboutPage {
    * 子页转场的横移量（相对页面自身宽度）：常驻 '0%'，
    * 转场代理里按 push/pop 方向临时改写（见 navTransitionDelegate）。
    */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，挂载时 initializeModifier
@@ -193,16 +206,26 @@ export struct AboutPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
         Scroll(this.aboutScroller) {
           Column() {
             // 顶部占位（官方沉浸口径）：开启沉浸后内容向上穿透进标题栏区域，
             // 让位不能加在滚动容器外层（否则内容被裁在栏底缘之下、材质无内容可采样），
             // 必须在页面内容内部做占位。高度 = safeTop + 56（MINI 标题栏）。
-            Blank()
-              .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
-              .width('100%')
+            if (!this.embedded) {
+              Blank()
+                .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+                .width('100%')
+            }
 
             // ── 应用信息（图标 + 名称 + 版本 + 作者 / 来源 + 一句话简介）──
             // 让位结构与 InsetCard 同款（外层 Row padding 16、内层 Column layoutWeight
@@ -328,8 +351,8 @@ export struct AboutPage {
             SectionFooter({ noteText: '本项目与哔哩哔哩官方无关，音频内容版权归原作者所有，请勿将下载内容用于商业用途。' })
           }
           .width('100%')
-          // 内容末尾让开底部手势区（本页内容到底即结束，不再整屏避让）
-          .padding({ bottom: this.safeBottom + 16 })
+          // 内容末尾让开底部手势区（嵌入设置页右栏时额外让开悬浮胶囊）
+          .padding({ bottom: this.embedded ? CONTENT_END_OFFSET + this.safeBottom : this.safeBottom + 16 })
         }
         .width('100%')
         .align(Alignment.Top)
@@ -338,7 +361,7 @@ export struct AboutPage {
         .edgeEffect(EdgeEffect.Spring)
         // 大屏适配：内容列收窄居中（折叠屏展开 600vp / 平板 720vp），
         // 根 Stack 默认居中对齐，直接给 Scroll 挂上限即可。
-        .constraintSize({ maxWidth: BreakpointConstants.contentMaxWidth(this.currentBreakpoint) })
+        .constraintSize({ maxWidth: this.embedded ? 10000 : BreakpointConstants.contentMaxWidth(this.currentBreakpoint) })
         // 标题栏让位已内移为内容首部占位（见 Column 首子），不在滚动容器上加 padding。
         // 逐帧驱动自绘渐变模糊层（Scroll 版 onDidScroll 三参签名
         // (xOffset, yOffset, state)；onDidScroll 在偏移已应用后回调）。
@@ -353,7 +376,12 @@ export struct AboutPage {
       .width('100%')
       .height('100%')
       .backgroundColor($r('app.color.bg_page'))
+  }
 
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
       // 顶栏渐变模糊层：盖 Scroll 内容之上（z 序低于 HDS
       // titleBar），进度由 onDidScroll/onScrollStop 经 topBlurUpdater 命令式驱动；
       // 本页内容不足一屏时 Scroll 不可滚、进度恒 0（透明无副作用）。

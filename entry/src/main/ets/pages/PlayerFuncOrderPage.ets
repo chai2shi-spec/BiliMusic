@@ -1,7 +1,7 @@
 /**
  * 自定义功能栏页（播放设置 → 播放页入口 → 自定义功能栏）。
  *
- * 播放页功能行共 13 个功能项（核心 4 + 开关入口 9），
+ * 播放页功能行共 14 个功能项（核心 4 + 开关入口 10），
  * 顺序持久化在 AppSettings.funcItemOrder：前 4 位 = 播放页默认页图标，
  * 其余经左右滑动分页切换查看（ControlAreaComponent 的 Swiper 分页）。本页负责整体排序：
  *   · 长按拖动（ForEach.onMove 官方拖拽路线，系统自带浮起/让位动画）；
@@ -24,20 +24,6 @@
 
 import {
   CONTENT_END_OFFSET,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_REPEAT_MODE,
-  STORE_PLAYBACK_SPEED,
-  STORE_PLAYBACK_SPEED_ENABLED,
-  STORE_OPEN_IN_BILI_ENABLED,
-  STORE_SLEEP_TIMER_ENTRY_ENABLED,
-  STORE_SKIP_INTRO_ENTRY_ENABLED,
-  STORE_UP_SPACE_ENTRY_ENABLED,
-  STORE_TRACK_VOLUME_ENTRY_ENABLED,
-  STORE_CHAPTERS_ENTRY_ENABLED,
-  STORE_DESC_ENTRY_ENABLED,
-  STORE_FLOAT_LYRIC_ENTRY_ENABLED,
-  STORE_THEME_PRIMARY,
   STORE_FUNC_ITEM_ORDER
 } from '../common/Constants';
 import {
@@ -51,6 +37,7 @@ import {
   PLAYER_FUNC_SKIP,
   PLAYER_FUNC_SLEEP,
   PLAYER_FUNC_BILI,
+  PLAYER_FUNC_PILINK,
   PLAYER_FUNC_UP_SPACE,
   PLAYER_FUNC_VOLUME,
   PLAYER_FUNC_CHAPTERS,
@@ -72,40 +59,100 @@ import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { modeIconOf } from '../components/QueueSheet';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
+import { PlayerState } from '../common/state/PlayerState';
 
-@Component
+@ComponentV2
 export struct PlayerFuncOrderPage {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  uiSettings: UiSettingsState = UiSettingsState.instance();
+  playerState: PlayerState = PlayerState.instance();
   /** 状态栏高度（vp）：HDS 标题栏 avoidLayoutSafeArea 后栏顶 = safeTop，内容让位量要含它 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：内容末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 当前横竖屏（Index 常驻注册写入）：内容列 840 口径取值用 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /** 品牌色（「默认显示」徽标描边与文字色）：EntryAbility 发布、外观页选色 / 切深浅重发布 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /** 当前播放模式（repeat 项图标实时跟随）：播放内核发布 */
-  @StorageProp(STORE_REPEAT_MODE) repeatMode: RepeatMode = RepeatMode.NONE;
+  @Computed
+  get repeatMode(): RepeatMode {
+    return this.playerState.repeatMode;
+  }
   /** 当前倍速（speed 项视觉 = 倍速片文案，实时跟随） */
-  @StorageProp(STORE_PLAYBACK_SPEED) playbackSpeed: number = 1.0;
+  @Computed
+  get playbackSpeed(): number {
+    return this.playerState.playbackSpeed;
+  }
   /** 七个开关入口项的入口开关镜像（未开启 → 行降透明 + 副文案提示） */
-  @StorageProp(STORE_PLAYBACK_SPEED_ENABLED) speedEnabled: boolean = false;
-  @StorageProp(STORE_SKIP_INTRO_ENTRY_ENABLED) skipEntryEnabled: boolean = false;
-  @StorageProp(STORE_SLEEP_TIMER_ENTRY_ENABLED) sleepEntryEnabled: boolean = false;
-  @StorageProp(STORE_OPEN_IN_BILI_ENABLED) openInBiliEnabled: boolean = true;
-  @StorageProp(STORE_UP_SPACE_ENTRY_ENABLED) upSpaceEntryEnabled: boolean = false;
-  @StorageProp(STORE_TRACK_VOLUME_ENTRY_ENABLED) volumeEntryEnabled: boolean = false;
-  @StorageProp(STORE_CHAPTERS_ENTRY_ENABLED) chaptersEntryEnabled: boolean = false;
-  @StorageProp(STORE_DESC_ENTRY_ENABLED) descEntryEnabled: boolean = false;
+  @Computed
+  get speedEnabled(): boolean {
+    return this.playerState.playbackSpeedEnabled;
+  }
+  @Computed
+  get skipEntryEnabled(): boolean {
+    return this.uiSettings.skipIntroEntryEnabled;
+  }
+  @Computed
+  get sleepEntryEnabled(): boolean {
+    return this.uiSettings.sleepTimerEntryEnabled;
+  }
+  @Computed
+  get openInBiliEnabled(): boolean {
+    return this.uiSettings.openInBilibiliEnabled;
+  }
+  @Computed
+  get openInPilinkEnabled(): boolean {
+    return this.uiSettings.openInPilinkEnabled;
+  }
+  @Computed
+  get upSpaceEntryEnabled(): boolean {
+    return this.uiSettings.upSpaceEntryEnabled;
+  }
+  @Computed
+  get volumeEntryEnabled(): boolean {
+    return this.uiSettings.trackVolumeEntryEnabled;
+  }
+  @Computed
+  get chaptersEntryEnabled(): boolean {
+    return this.uiSettings.chaptersEntryEnabled;
+  }
+  @Computed
+  get descEntryEnabled(): boolean {
+    return this.uiSettings.descEntryEnabled;
+  }
   /** 「桌面歌词入口」显隐开关（设置页镜像，默认开）：关 = 排序页该项降透明 + 副文案提示 */
-  @StorageProp(STORE_FLOAT_LYRIC_ENTRY_ENABLED) floatLyricEntryEnabled: boolean = true;
+  @Computed
+  get floatLyricEntryEnabled(): boolean {
+    return this.uiSettings.floatLyricEntryEnabled;
+  }
   /**
    * 功能项顺序（本页唯一数据源）。aboutToAppear 从持久层读
    * （AppPreferences 内存缓存启动即热，getSettings 同步零磁盘读）；
-   * 拖动落手整体重赋值（@State 数组引用替换才触发重渲染）。
+   * 拖动落手整体重赋值（@Local 数组引用替换才触发重渲染）。
    */
-  @State order: string[] = DEFAULT_FUNC_ITEM_ORDER;
+  @Local order: string[] = DEFAULT_FUNC_ITEM_ORDER;
   /** 滚动控制器：bindToScrollable 绑给 HDS 标题栏，滚动模糊效果依赖此绑定 */
   private pageScroller: Scroller = new Scroller();
 
@@ -118,7 +165,7 @@ export struct PlayerFuncOrderPage {
   }
 
   /** 子页转场的横移量（相对页面自身宽度）：转场代理里按 push/pop 方向临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，挂载时 initializeModifier 补上）
@@ -179,6 +226,9 @@ export struct PlayerFuncOrderPage {
     if (id === PLAYER_FUNC_BILI) {
       return '在 B 站打开';
     }
+    if (id === PLAYER_FUNC_PILINK) {
+      return '在 PiLink 打开';
+    }
     if (id === PLAYER_FUNC_UP_SPACE) {
       return '进入 UP 主页';
     }
@@ -207,6 +257,9 @@ export struct PlayerFuncOrderPage {
     }
     if (id === PLAYER_FUNC_BILI) {
       return this.openInBiliEnabled;
+    }
+    if (id === PLAYER_FUNC_PILINK) {
+      return this.openInPilinkEnabled;
     }
     if (id === PLAYER_FUNC_UP_SPACE) {
       return this.upSpaceEntryEnabled;
@@ -309,6 +362,10 @@ export struct PlayerFuncOrderPage {
         .fontSize(22)
         .fontColor([$r('app.color.text_primary')])
     } else if (id === PLAYER_FUNC_BILI) {
+      SymbolGlyph($r('sys.symbol.arrow_up_right'))
+        .fontSize(22)
+        .fontColor([$r('app.color.text_primary')])
+    } else if (id === PLAYER_FUNC_PILINK) {
       SymbolGlyph($r('sys.symbol.arrow_up_right'))
         .fontSize(22)
         .fontColor([$r('app.color.text_primary')])

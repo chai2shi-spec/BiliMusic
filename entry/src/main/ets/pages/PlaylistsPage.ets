@@ -17,34 +17,46 @@ import {
 import { isFolderTwoway } from '../service/FavTwowayStore';
 import { UpSpaceCacheEntry, getUpSpaceCache } from '../service/UpSpaceCacheStore';
 import { HomeCardStore, HOME_PLAYLIST_CARDS_MAX } from '../service/HomeCardStore';
-import { Playlist, Track, ITEM_DISPLAY_LIST, ITEM_DISPLAY_GRID } from '../model/MusicModels';
+import { Playlist, Track, AppSettings, ITEM_DISPLAY_GRID, ITEM_DISPLAY_WIDE } from '../model/MusicModels';
 import { toThumbUrl } from '../utils/TextUtil';
+import {
+  ITEM_WIDE_CARD_RADIUS,
+  ITEM_WIDE_COVER_W,
+  ITEM_WIDE_COVER_H,
+  ITEM_WIDE_CARD_EDGE,
+  ITEM_WIDE_CARD_GAP,
+  ITEM_WIDE_CARD_BORDER_WIDTH,
+  ITEM_WIDE_CARD_SHADOW_RADIUS,
+  ITEM_WIDE_CARD_SHADOW_OFFSET_Y,
+  ITEM_WIDE_INFO_LEFT,
+  ITEM_WIDE_CARD_MIN_H
+} from '../common/constants/ItemWideCardTokens';
 import { NavStackHolder } from '../service/NavStackHolder';
 import { UpSpaceRouteParam, PlaylistDetailRouteParam } from '../service/NavRouteParams';
 import {
   CONTENT_END_OFFSET,
-  STORE_ACTIVE_TAB,
   STORE_CURRENT_TRACK,
-  STORE_ITEM_DISPLAY_STYLE,
-  STORE_LIBRARY_REV,
-  STORE_PICK_PLAYLIST_ADD,
   STORE_PL_BAR_ALL_SELECTED,
   STORE_PL_BAR_CAN_SELECT,
   STORE_PL_BAR_SELECTING,
   STORE_PL_BAR_SELECTED_COUNT,
+  STORE_PL_BAR_SHELF_TAKEN,
+  STORE_PL_BAR_SHELF,
   STORE_PL_BAR_SUBTITLE,
-  STORE_PL_EXIT_SELECT_REQUEST,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_ON,
-  STORE_THEME_SURFACE,
-  STORE_WINDOW_WIDTH_VP
+  STORE_LITE_MODE
 } from '../common/Constants';
+import { AppPreferences } from '../preferences/AppPreferences';
 import { showAppToast } from '../components/AppToast';
 import { showAppAlertDialog, showConfirm } from '../components/AppAlertDialog';
 import { CoverImage } from '../components/CoverImage';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { PlaylistShelf } from '../components/PlaylistShelf';
+import { MusicPlayer } from '../player/MusicPlayer';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { MainUiState } from '../common/state/MainUiState';
+import { SignalsState } from '../common/state/SignalsState';
+import { PlaylistsBarState } from '../common/state/PlaylistsBarState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
 import {
   RowOf,
   makeRows,
@@ -70,6 +82,7 @@ import {
 import { CustomContentDialog } from '@kit.ArkUI';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { openCollectionOrPlay } from '../utils/CollectionNavigator';
 
 /**
  * 歌单批量入队的**每首间隔**（ms）。
@@ -118,66 +131,103 @@ const EDITOR_MODE_CREATE: number = 0;
 const EDITOR_MODE_RENAME: number = 1;
 const EDITOR_MODE_MERGE: number = 2;
 
-@Component
+@ComponentV2
 export struct PlaylistsPage {
-  @State playlists: Playlist[] = [];
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  mainUi: MainUiState = MainUiState.instance();
+  signals: SignalsState = SignalsState.instance();
+  barState: PlaylistsBarState = PlaylistsBarState.instance();
+  uiSettings: UiSettingsState = UiSettingsState.instance();
+
+  @Local playlists: Playlist[] = [];
+  /** 最近播放曲目数（唱片架最左「最近播放」唱片显示） */
+  @Local recentCount: number = 0;
+  /** 最近播放全量（唱片架取碟「最近播放」时封面 / 曲目列表数据源） */
+  @Local recentTracks: Track[] = [];
   /** 主题色运行时值：滑动删除按钮与 Checkbox 选中色跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed get themeOn(): string {
+    return this.theme.themeOn;
+  }
+  @Computed get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
   /** 名称编辑弹窗：editingId 为空表示新建，非空表示重命名（弹窗本体见三个 editor*Controller） */
-  @State editingId: string = '';
-  @State editorName: string = '';
+  @Local editingId: string = '';
+  @Local editorName: string = '';
   /** 编辑弹窗用途（新建 / 重命名 / 合并） */
-  @State editorMode: number = EDITOR_MODE_CREATE;
+  @Local editorMode: number = EDITOR_MODE_CREATE;
   /**
-   * 多选模式开关：根栏内「选择/完成」按钮（components/PlaylistsTabBar.ets）
-   * 要读它 —— 直接挂 AppStorage 单向镜像给根栏。
+   * 多选模式开关（V2：@Computed 只读镜像 PlaylistsBarState.plBarSelecting）：
+   * 根栏内「选择/完成」按钮（components/PlaylistsTabBar.ets）经 AppStorage 订阅；
+   * 本页回写一律走 AppStorage.setOrCreate（StoreSync 自动镜像回域类）。
    */
-  @StorageLink(STORE_PL_BAR_SELECTING) selecting: boolean = false;
+  @Computed get selecting(): boolean {
+    return this.barState.plBarSelecting;
+  }
   /**
-   * 已选中的歌单 id。@Watch 同步顶栏派生镜像（选中数 / 全选态），根栏工具条据此刷新。
+   * 已选中的歌单 id。@SyncMonitor 同步顶栏派生镜像（选中数 / 全选态），根栏工具条据此刷新。
    */
-  @State @Watch('syncBarState') selectedIds: string[] = [];
+  @Local selectedIds: string[] = [];
   /**
-   * 「去歌单页选」点选加入请求（seq 递增，STORE_PICK_PLAYLIST_ADD）：播放页
-   * ControlArea 菜单项在收起播放页 + 切页签的同时递增本键，本页 @Watch 消费 ——
+   * 「去歌单页选」点选加入请求（seq 递增，MainUiState.pickPlaylistAdd）：播放页
+   * ControlArea 菜单项在收起播放页 + 切页签的同时递增本键，本页 @SyncMonitor 消费 ——
    * 快照当前曲目进入点选模式（点选模式必须由本页承接，否则用户跳过来无从下手）。
    */
-  @StorageProp(STORE_PICK_PLAYLIST_ADD) @Watch('onPickAddRequest') pickAddRequest: number = 0;
+  @Computed get pickAddRequest(): number {
+    return this.mainUi.pickPlaylistAdd;
+  }
   /**
-   * 根壳返回键退出多选请求（seq 递增，STORE_PL_EXIT_SELECT_REQUEST）：
+   * 根壳返回键退出多选请求（seq 递增，PlaylistsBarState.plExitSelectRequest）：
    * Index.onBackPress 在「歌单页签 + 多选态」时递增本键（吞掉返回不退出应用），
-   * 本页 @Watch 消费 → 退出选择模式并清空选区。对齐二级页
-   * （PlaylistDetail）.onBackPressed 的多选优先拦截。
+   * 本页 @SyncMonitor 消费 → 退出选择模式并清空选区。对齐二级页
+   *（PlaylistDetail）.onBackPressed 的多选优先拦截。
    */
-  @StorageProp(STORE_PL_EXIT_SELECT_REQUEST) @Watch('onExitSelectRequest') exitSelectRequest: number = 0;
+  @Computed get exitSelectRequest(): number {
+    return this.barState.plExitSelectRequest;
+  }
+  /** 唱片架放回请求 seq（Index.onBackPress 在取碟态按返回时递增，透传给 PlaylistShelf 收碟） */
+  @Computed get shelfExitRequest(): number {
+    return this.barState.plShelfExitRequest;
+  }
   /** 点选加入模式中：整行点击 = 把快照曲目加入该歌单（单次点选即退出），顶部占位条目内嵌提示条 */
-  @State picking: boolean = false;
-  /** 点选加入的目标曲目（进入模式时快照，避免点选途中切歌错加） */
-  @State pickTrack: Track | null = null;
+  @Local picking: boolean = false;
   /**
-   * 当前活动页签（只读镜像）：切离歌单页签即取消点选模式 —— 该模式是「跳过来
-   * 选一下」的短命状态，留着不撤只会让人困惑（回到页签见莫名其妙的提示条）。
+   * 视图模式：true = 唱片架（默认，PlaylistShelf）/ false = 列表（原 List，按「条目展示」渲染）。
+   * 顶栏分段开关（PlViewSwitch）经 TabScrollerHolder.plSetShelfView → setShelfView 切换；
+   * 镜像写 AppStorage(STORE_PL_BAR_SHELF)。多选 / 点选加入只在列表下进行（进模式时自动切回列表）。
    */
-  @StorageLink(STORE_ACTIVE_TAB) @Watch('onActiveTabChanged') activeTab: number = 0;
+  @Local shelfMode: boolean = true;
+  /** 点选加入的目标曲目（进入模式时快照，避免点选途中切歌错加） */
+  @Local pickTrack: Track | null = null;
+  /**
+   * 当前活动页签（只读镜像 MainUiState.activeTab）：切离歌单页签即取消点选模式
+   * —— 该模式是「跳过来选一下」的短命状态，留着不撤只会让人困惑
+   * （回到页签见莫名其妙的提示条）。
+   */
+  @Computed get activeTab(): number {
+    return this.mainUi.activeTab;
+  }
   /** 合并预览（弹窗里的汇总与风险提示；合并动作前由 LibraryStore.previewPlaylistMerge 填充） */
-  @State mergeSourceCount: number = 0;
-  @State mergeRawTotal: number = 0;
-  @State mergeTotal: number = 0;
-  @State mergeDropped: number = 0;
-  @State mergeSubscriptions: number = 0;
+  @Local mergeSourceCount: number = 0;
+  @Local mergeRawTotal: number = 0;
+  @Local mergeTotal: number = 0;
+  @Local mergeDropped: number = 0;
+  @Local mergeSubscriptions: number = 0;
   /** 合并后是否删除源歌单（默认开：合并即归一） */
-  @State mergeDeleteSources: boolean = true;
+  @Local mergeDeleteSources: boolean = true;
   /**
    * 合并时启用智能去重（默认开）：精确层（同 id）之上再按
    * 「归一化标题 + 歌手一致 + 时长差 ≤ 5 秒或时长未知」抓同歌不同投稿。
    * 关 = 仅同 id 精确去重（旧行为），给「就是想全保留」留退路。
    */
-  @State mergeSmartDedup: boolean = true;
+  @Local mergeSmartDedup: boolean = true;
   /** 智能去重开启口径的预览（与 mergeTotal / mergeDropped 的精确口径对照，开关即切） */
-  @State mergeTotalSmart: number = 0;
-  @State mergeDroppedSmart: number = 0;
+  @Local mergeTotalSmart: number = 0;
+  @Local mergeDroppedSmart: number = 0;
   /**
    * 歌单编辑弹窗（CustomContentDialog）：新建 / 重命名 / 合并各一个 controller。
    * aboutToAppear 里创建一次、绝不重新赋值（复用场景重新赋值会关不掉旧弹窗，
@@ -188,14 +238,16 @@ export struct PlaylistsPage {
   private editorMergeController: CustomDialogController | undefined = undefined;
 
   /** 按压中的歌单行 id：单指同一时刻只按一行，一个变量即可驱动任意行缩放 */
-  @State pressedKey: string = '';
+  @Local pressedKey: string = '';
+  /** PC 右键菜单当前歌单 id（'' = 无）：与「⋯」菜单同套 playlistMenuItems */
+  @Local playlistContextMenuId: string = '';
   /**
    * UP 订阅歌单行副行的投稿总数（upMid → card 的 archive_count，读自 UpSpaceCacheStore）。
    * 值 0 / mid 缺失 = 未知（无缓存 / 旧缓存 / 被淘汰），副行回退显示已落库曲目数。
    * 订阅条目副行显示 UP 投稿总数而非「N 首」——订阅只落库第一页投稿（登录态
    * ≤50 条），后者会把几百个投稿的 UP 永远显示成「50 首」。
    */
-  @State archiveCounts: Map<string, number> = new Map();
+  @Local archiveCounts: Map<string, number> = new Map();
   /** 按压状态回写（与搜索页 TrackItem / 下载页同款）：Down 记录、Up/Cancel 只清自己 */
   private setPressed(type: TouchType, key: string): void {
     if (type === TouchType.Down) {
@@ -205,21 +257,32 @@ export struct PlaylistsPage {
     }
   }
   /**
-   * 媒体库变更信号。Tabs 的 TabContent 是常驻的，aboutToAppear 只在首次触发：
+   * 媒体库变更信号（SignalsState.libraryRev @Computed 只读镜像）。
+   * Tabs 的 TabContent 是常驻的，aboutToAppear 只在首次触发：
    * 搜索页加完歌单切回来、详情页改完返回，都必须靠它重新读数据。
    */
-  @StorageLink(STORE_LIBRARY_REV) @Watch('onLibraryChanged') libraryRev: number = 0;
+  @Computed get libraryRev(): number {
+    return this.signals.libraryRev;
+  }
   /** 底部安全区高度（vp）：根容器不再统一避让，列表末尾让位要自己叠上这一份 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /**
    * 状态栏高度（vp）：根 HdsNavigation 标题栏的材质从 y=0 铺起覆盖状态栏
-   * （avoidLayoutSafeArea 覆盖式渲染）；本页让位量由 barTotalHeight() 显式叠加。
+   *（avoidLayoutSafeArea 覆盖式渲染）；本页让位量由 barTotalHeight() 显式叠加。
    */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时歌单行两列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /**
    * 多列行的 ForEach 键（配对时代 `${id}_${name}_${tracks.length}|...` 的
@@ -238,19 +301,28 @@ export struct PlaylistsPage {
   }
 
   /** 条目展示（外观设置「条目展示」）：长条（默认）/ 大封面双列网格 */
-  @StorageProp(STORE_ITEM_DISPLAY_STYLE) itemDisplay: string = ITEM_DISPLAY_LIST;
+  @Computed get itemDisplay(): string {
+    return this.uiSettings.itemDisplayStyle;
+  }
 
   /** 大封面模式：歌单以双列网格卡渲染（PlaylistCard），交互契约与行内版一致 */
   private isGrid(): boolean {
     return this.itemDisplay === ITEM_DISPLAY_GRID;
   }
 
+  /** 16:9 长条卡片模式：歌单以 16:9 宽卡片渲染（PlaylistWideCard） */
+  private isWide(): boolean {
+    return this.itemDisplay === ITEM_DISPLAY_WIDE;
+  }
+
   /**
    * 窗口宽（vp，Index 常驻回写）：平板横屏按它反推网格/长条列数。
-   * ForEach 路径无需 @Watch——@StorageProp 变化直接触发 build 重跑，
+   * ForEach 路径无需 @SyncMonitor——@Computed 变化直接触发 build 重跑，
    * makeRows 现场按新列数重排，键含 id/名/曲目数天然区分行列组合。
    */
-  @StorageProp(STORE_WINDOW_WIDTH_VP) windowWidthVp: number = 0;
+  @Computed get windowWidthVp(): number {
+    return this.layout.windowWidthVp;
+  }
 
   /** 长条行列数：非两列态 1；两列激活 clamp(floor((w-32)/400), 2, 4) */
   private listCols(): number {
@@ -293,6 +365,14 @@ export struct PlaylistsPage {
     TabScrollerHolder.plClearTitleSorted = (): void => {
       this.clearTitleSorted();
     };
+    // 顶栏视图分段开关（PlViewSwitch）→ 切唱片架 / 列表
+    TabScrollerHolder.plSetShelfView = (shelf: boolean): void => {
+      this.setShelfView(shelf);
+    };
+    // 精简模式切换（歌单页 ⋮ 菜单入口，也是精简模式下的恢复出口）
+    TabScrollerHolder.plToggleLiteMode = (): void => {
+      this.toggleLiteMode();
+    };
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，挂载时
     // initializeModifier 补上），防「已滚过再进页签」首帧缺模糊。
     this.syncTopBlurProgress();
@@ -310,26 +390,31 @@ export struct PlaylistsPage {
     });
   }
 
-  onLibraryChanged(): void {
+  @SyncMonitor('libraryRev')
+  onLibraryChanged(m: IMonitor): void {
     this.refresh();
   }
 
   /** 进入点选加入模式：快照当前曲目（无曲目不进模式 —— 菜单只在有曲目时出现，正常到不了兜底分支） */
-  private onPickAddRequest(): void {
+  @SyncMonitor('pickAddRequest')
+  onPickAddRequest(m: IMonitor): void {
     const t: Track | undefined = AppStorage.get<Track>(STORE_CURRENT_TRACK);
     if (t === undefined || t === null) {
       this.toast('还没有正在播放的曲目', 1500);
       return;
     }
     // 打开播放页前可能停留在多选模式：一并退出，两种「整行点选」语义不能叠加
-    this.selecting = false;
+    AppStorage.setOrCreate(STORE_PL_BAR_SELECTING, false);
     this.selectedIds = [];
+    // 点选加入依赖列表行（整行 = 加入）：从唱片架过来先切回列表
+    this.setShelfView(false);
     this.pickTrack = t;
     this.picking = true;
   }
 
   /** 切离歌单页签：取消点选加入模式（见 activeTab 注释） */
-  private onActiveTabChanged(): void {
+  @SyncMonitor('activeTab')
+  onActiveTabChanged(m: IMonitor): void {
     if (this.activeTab !== TAB_INDEX_PLAYLISTS) {
       this.picking = false;
     }
@@ -393,6 +478,8 @@ export struct PlaylistsPage {
 
   private refresh(): void {
     this.playlists = LibraryStore.getPlaylists();
+    this.recentTracks = LibraryStore.getRecentTracks();
+    this.recentCount = this.recentTracks.length;
     this.syncBarState();
     // UP 订阅歌单的投稿总数异步补齐（读的是 UpSpaceCacheStore 小缓存文件，
     // 主线程零同步 IO）；到达前副行先显示回退值，毫秒级后被真值替换
@@ -544,20 +631,100 @@ export struct PlaylistsPage {
   }
 
   /**
+   * 唱片架「长按拖动脊背调整顺序」：按下标夹紧后的目标位重排并落库
+   * （最近播放 / 新建槽由 PlaylistShelf 固定，不参与本回调的数组）。
+   */
+  private onShelfReorder(id: string, toIndex: number): void {
+    let from: number = -1;
+    for (let i: number = 0; i < this.playlists.length; i++) {
+      if (this.playlists[i].id === id) {
+        from = i;
+        break;
+      }
+    }
+    if (from < 0) {
+      return;
+    }
+    const target: number = Math.max(0, Math.min(toIndex, this.playlists.length - 1));
+    if (target === from) {
+      return;
+    }
+    const next: Playlist[] = [];
+    for (let i: number = 0; i < this.playlists.length; i++) {
+      next.push(this.playlists[i]);
+    }
+    const moved: Playlist = next.splice(from, 1)[0];
+    next.splice(target, 0, moved);
+    this.playlists = next;
+    LibraryStore.movePlaylist(moved.id, target);
+  }
+
+  /** 精简模式开关：翻转持久化偏好 + AppStorage 镜像 + 提示（歌单页 ⋮ 菜单入口） */
+  private toggleLiteMode(): void {
+    const next: boolean = !this.uiSettings.liteModeOn;
+    AppPreferences.updateSettings((s: AppSettings): void => {
+      s.liteMode = next;
+    });
+    AppStorage.setOrCreate(STORE_LITE_MODE, next);
+    this.toast(next ? '已开启精简模式，可在歌单页 ⋮ 菜单退出' : '已退出精简模式', 2000);
+  }
+
+  /**
    * 顶栏派生镜像唯一写入口：把栏内组件渲染所需的派生状态
     * （可否多选 / 全选态 / 已选数 / 标题右侧同行统计副行）推到 AppStorage，
    * PlTitleActions（components/PlaylistsTabBar.ets）与
    * Index.tabTitleRow @StorageProp 订阅。
-   * 触发点：refresh（歌单变化）+ selectedIds @Watch。
+   * 触发点：refresh（歌单变化）+ selectedIds @SyncMonitor。
    */
   private syncBarState(): void {
     AppStorage.setOrCreate(STORE_PL_BAR_CAN_SELECT, this.playlists.length >= 2);
     AppStorage.setOrCreate(STORE_PL_BAR_ALL_SELECTED, this.allSelected());
     AppStorage.setOrCreate(STORE_PL_BAR_SELECTED_COUNT, this.selectedIds.length);
+    AppStorage.setOrCreate(STORE_PL_BAR_SHELF, this.shelfMode);
     AppStorage.setOrCreate(STORE_PL_BAR_SUBTITLE,
       this.playlists.length > 0
         ? `${this.playlists.length} 个歌单 · ${this.totalTrackCount()} 首`
         : '');
+  }
+
+  /**
+   * 切视图（顶栏 PlViewSwitch → TabScrollerHolder.plSetShelfView）：
+   * 唱片架 ↔ 列表。切唱片架时把顶栏渐变模糊进度归零 —— 架子不滚动，
+   * 不能把列表残留的滚动偏移带成「顶栏一直模糊」。
+   */
+  private setShelfView(shelf: boolean): void {
+    if (this.shelfMode === shelf) {
+      return;
+    }
+    this.shelfMode = shelf;
+    AppStorage.setOrCreate(STORE_PL_BAR_SHELF, shelf);
+    if (shelf) {
+      this.topBlurUpdater.setProgress(0);
+    }
+  }
+
+  /**
+   * 唱片架「播放全部」：按歌单原序铺队列（与详情页播放全部同口径，不做洗牌），
+   * 空歌单只提示不播。播放后架上的封套由 PlaylistShelf 自己落回架上。
+   */
+  private playFromShelf(p: Playlist): void {
+    if (p.tracks.length === 0) {
+      this.toast('歌单还是空的，先加点歌吧', 1500);
+      return;
+    }
+    this.player.playAll(p.tracks);
+    this.toast(`正在播放「${p.name}」· ${p.tracks.length} 首`, 1500);
+  }
+
+  /** 唱片架取碟态点单曲：与歌单详情页曲目行点击同口径（先查后分流） */
+  private playTrackFromShelf(tr: Track): void {
+    openCollectionOrPlay(tr, this.player);
+  }
+
+  /** 选区变化：联动复位根栏「全选」镜像（对齐 V1 selectedIds @Watch 联动） */
+  @SyncMonitor('selectedIds')
+  onSelectedIdsChanged(m: IMonitor): void {
+    this.syncBarState();
   }
 
   /**
@@ -575,6 +742,8 @@ export struct PlaylistsPage {
    * 为死区）。
    */
   private topBlurUpdater: TopBlurProgressUpdater = new TopBlurProgressUpdater();
+  /** 播放器内核（唱片架「播放全部」铺队列用；与详情页同一实例） */
+  private player: MusicPlayer = MusicPlayer.getInstance();
 
   private syncTopBlurProgress(): void {
     this.topBlurUpdater.setProgress(
@@ -734,26 +903,32 @@ export struct PlaylistsPage {
       LibraryStore.deletePlaylist(id);
       removed += 1;
     }
-    this.selecting = false;
+    AppStorage.setOrCreate(STORE_PL_BAR_SELECTING, false);
     this.selectedIds = [];
     this.refresh();
     this.toast(`已删除 ${removed} 个歌单`, 1500);
   }
 
   private toggleSelecting(): void {
-    this.selecting = !this.selecting;
+    const next: boolean = !this.selecting;
+    if (next && this.shelfMode) {
+      // 多选按列表行勾选（勾选圈 / 工具条）：从唱片架进多选先切回列表
+      this.setShelfView(false);
+    }
+    AppStorage.setOrCreate(STORE_PL_BAR_SELECTING, next);
     this.selectedIds = [];
   }
 
   /**
-   * 返回键退出多选（Index.onBackPress 经 STORE_PL_EXIT_SELECT_REQUEST 派发）：
-   * 清空选区经 @Watch(syncBarState) 联动复位根栏「全选」镜像。
+   * 返回键退出多选（Index.onBackPress 经 PlaylistsBarState.plExitSelectRequest 派发）：
+   * 清空选区经 @SyncMonitor(selectedIds) 联动复位根栏「全选」镜像。
    */
-  private onExitSelectRequest(): void {
+  @SyncMonitor('exitSelectRequest')
+  onExitSelectRequest(m: IMonitor): void {
     if (!this.selecting) {
       return;
     }
-    this.selecting = false;
+    AppStorage.setOrCreate(STORE_PL_BAR_SELECTING, false);
     this.selectedIds = [];
   }
 
@@ -846,7 +1021,7 @@ export struct PlaylistsPage {
     }
     this.toast(parts.join('，'), 2000);
     this.dismissEditor();
-    this.selecting = false;
+    AppStorage.setOrCreate(STORE_PL_BAR_SELECTING, false);
     this.selectedIds = [];
     this.refresh();
   }
@@ -854,7 +1029,7 @@ export struct PlaylistsPage {
   private playlistMenuItems(p: Playlist): MenuElement[] {
     // 「下载整个歌单」放在这里而不是行内按钮：行内已有封面 / 歌名 / 首数 / ⋮，
     // 再塞一个图标会让热区挤在一起（触达铁律要求相邻不同语义热区间留 8vp 缓冲）。
-    // busy 项靠 @State downloadingPlaylistId 变化触发的重渲染刷新（enabled 原生置灰）。
+    // busy 项靠 @Local downloadingPlaylistId 变化触发的重渲染刷新（enabled 原生置灰）。
     const busy: boolean = this.downloadingPlaylistId === p.id;
     return [
       {
@@ -944,7 +1119,7 @@ export struct PlaylistsPage {
   }
 
   /** 正在入队的歌单 id（非空即「该歌单入队进行中」），用于菜单置灰与防重复点击 */
-  @State downloadingPlaylistId: string = '';
+  @Local downloadingPlaylistId: string = '';
 
   /** 串行入队 + 每首节流；结束后一次性汇报排队结果 */
   private async enqueuePlaylist(p: Playlist): Promise<void> {
@@ -1336,6 +1511,7 @@ export struct PlaylistsPage {
       y: this.pressedKey === p.id ? PRESS_SCALE : 1
     })
     .animation({ duration: PRESS_ANIM_MS, curve: Curve.EaseOut })
+    .hoverEffect(HoverEffect.Highlight)
     // onTouch 只回写缩放状态、不消费事件：onClick 照常触发；
     // 列表滚动抢占手势时系统派发 Cancel，行自动回弹。
     .onTouch((event: TouchEvent): void => {
@@ -1343,6 +1519,22 @@ export struct PlaylistsPage {
     })
     .onClick((): void => {
       this.openPlaylist(p);
+    })
+    // PC 鼠标：右键弹出与「⋯」相同的歌单菜单
+    .bindMenu(this.playlistContextMenuId === p.id, this.playlistMenuItems(p), {
+      placement: Placement.BottomLeft,
+      onDisappear: (): void => {
+        if (this.playlistContextMenuId === p.id) {
+          this.playlistContextMenuId = '';
+        }
+      }
+    })
+    .onMouse((event?: MouseEvent): void => {
+      if (event !== undefined && event.button === MouseButton.Right
+        && event.action === MouseAction.Press && !this.selecting && !this.picking) {
+        event.stopPropagation();
+        this.playlistContextMenuId = p.id;
+      }
     })
   }
 
@@ -1445,11 +1637,171 @@ export struct PlaylistsPage {
       y: this.pressedKey === p.id ? PL_CARD_PRESS_SCALE : 1
     })
     .animation({ duration: PRESS_ANIM_MS, curve: Curve.EaseOut })
+    .hoverEffect(HoverEffect.Highlight)
     .onTouch((event: TouchEvent): void => {
       this.setPressed(event.type, p.id);
     })
     .onClick((): void => {
       this.openPlaylist(p);
+    })
+    // PC 鼠标：右键弹出与「⋯」相同的歌单菜单
+    .bindMenu(this.playlistContextMenuId === p.id, this.playlistMenuItems(p), {
+      placement: Placement.BottomLeft,
+      onDisappear: (): void => {
+        if (this.playlistContextMenuId === p.id) {
+          this.playlistContextMenuId = '';
+        }
+      }
+    })
+    .onMouse((event?: MouseEvent): void => {
+      if (event !== undefined && event.button === MouseButton.Right
+        && event.action === MouseAction.Press && !this.selecting && !this.picking) {
+        event.stopPropagation();
+        this.playlistContextMenuId = p.id;
+      }
+    })
+  }
+
+  /**
+   * 16:9 长条卡片（「条目展示 = 16:9长条」模式，TrackItem.wideBody 同构）：
+   * 左侧 188×106 全出血 16:9 封面（多选勾选圈左上 / ⋮ 菜单右上）+ 右侧歌单名
+   * 两行 + 三段式副行。交互契约与 PlaylistCard 一致；inlineCard 时左右页边距
+   * 归零，由多列父 Row 提供页边距。
+   */
+  @Builder
+  PlaylistWideCard(p: Playlist, inlineCard: boolean): void {
+    Column() {
+      Row() {
+        Stack({ alignContent: Alignment.TopEnd }) {
+          CoverImage({
+            url: toThumbUrl(p.coverUrl, 376),
+            imgRadius: 0,
+            fillParent: true,
+            altText: p.name
+          })
+
+          if (this.selecting) {
+            Checkbox({ name: p.id, group: 'plSelect' })
+              .select(this.isSelected(p.id))
+              .selectedColor(this.themePrimary)
+              .unselectedColor($r('app.color.text_disabled'))
+              .shape(CheckBoxShape.CIRCLE)
+              .width(20)
+              .height(20)
+              .position({ x: 10, y: 10 })
+              .hitTestBehavior(HitTestMode.None)
+              .accessibilityLevel('no')
+          }
+        }
+        .width(ITEM_WIDE_COVER_W)
+        .height(ITEM_WIDE_COVER_H)
+
+        Column() {
+          Text(p.name)
+            .fontSize(14)
+            .fontColor($r('app.color.text_primary'))
+            .maxLines(3)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .lineHeight(18)
+            .width('100%')
+
+          Blank().layoutWeight(1)
+
+          Row() {
+            Text() {
+              if (this.sourceLabelOf(p).length > 0) {
+                Span(`${this.sourceLabelOf(p)} · `)
+                  .fontColor($r('app.color.text_tertiary'))
+              }
+              Span(this.subLineOf(p))
+                .fontColor($r('app.color.text_secondary'))
+              if (this.relTime(p.updatedAt).length > 0) {
+                Span(` · ${this.relTime(p.updatedAt)}`)
+                  .fontColor($r('app.color.text_tertiary'))
+              }
+            }
+              .fontSize(13)
+              .lineHeight(17)
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+              .layoutWeight(1)
+
+            Row() {
+              SymbolGlyph($r('sys.symbol.more'))
+                .fontSize(20)
+                .fontColor([$r('app.color.text_tertiary')])
+            }
+            .width(44)
+            .height(44)
+            .borderRadius(22)
+            .justifyContent(FlexAlign.Center)
+            .visibility(this.selecting ? Visibility.None : Visibility.Visible)
+            .stateStyles({
+              pressed: { .backgroundColor($r('app.color.press_overlay')) },
+              normal: { .backgroundColor(Color.Transparent) }
+            })
+            .accessibilityText('更多操作')
+            .accessibilityLevel('yes')
+            .bindMenu(this.playlistMenuItems(p), {
+              placement: Placement.BottomRight
+            })
+          }
+          .width('100%')
+          .alignItems(VerticalAlign.Center)
+          .margin({ top: 2 })
+        }
+        .layoutWeight(1)
+        .height(ITEM_WIDE_COVER_H)
+        .alignItems(HorizontalAlign.Start)
+        .margin({ left: ITEM_WIDE_INFO_LEFT })
+      }
+      .width('100%')
+      .constraintSize({ minHeight: ITEM_WIDE_CARD_MIN_H })
+      .padding({ left: 0, right: 4, top: 0, bottom: 0 })
+      .backgroundColor($r('app.color.bg_card'))
+      .borderRadius(ITEM_WIDE_CARD_RADIUS)
+      .clip(true)
+      .border({ width: ITEM_WIDE_CARD_BORDER_WIDTH, color: $r('app.color.bg_divider') })
+      .shadow({
+        radius: ITEM_WIDE_CARD_SHADOW_RADIUS,
+        color: $r('app.color.shadow_color'),
+        offsetX: 0,
+        offsetY: ITEM_WIDE_CARD_SHADOW_OFFSET_Y
+      })
+      .scale({
+        x: this.pressedKey === p.id ? PRESS_SCALE : 1,
+        y: this.pressedKey === p.id ? PRESS_SCALE : 1
+      })
+      .animation({ duration: PRESS_ANIM_MS, curve: Curve.EaseOut })
+      .hoverEffect(HoverEffect.Highlight)
+      .onTouch((event: TouchEvent): void => {
+        this.setPressed(event.type, p.id);
+      })
+      .onClick((): void => {
+        this.openPlaylist(p);
+      })
+      .bindMenu(this.playlistContextMenuId === p.id, this.playlistMenuItems(p), {
+        placement: Placement.BottomLeft,
+        onDisappear: (): void => {
+          if (this.playlistContextMenuId === p.id) {
+            this.playlistContextMenuId = '';
+          }
+        }
+      })
+      .onMouse((event?: MouseEvent): void => {
+        if (event !== undefined && event.button === MouseButton.Right
+          && event.action === MouseAction.Press && !this.selecting && !this.picking) {
+          event.stopPropagation();
+          this.playlistContextMenuId = p.id;
+        }
+      })
+    }
+    .width('100%')
+    .padding({
+      left: inlineCard ? 0 : ITEM_WIDE_CARD_EDGE,
+      right: inlineCard ? 0 : ITEM_WIDE_CARD_EDGE,
+      top: ITEM_WIDE_CARD_GAP / 2,
+      bottom: ITEM_WIDE_CARD_GAP / 2
     })
   }
 
@@ -1514,6 +1866,44 @@ export struct PlaylistsPage {
           // 内容列不再整体 padding top（列表穿透需要），空态自己补栏高避让
           .padding({ top: this.barTotalHeight() })
           // 让位为常量公式（见 barTotalHeight），首帧即正确，无需挂载门控
+          } else if (this.shelfMode && !this.selecting && !this.picking) {
+            // 唱片架视图（默认）：独立子组件（拖动跟手状态封在组件内，不牵动整页 build）。
+            // 多选 / 点选加入只在列表下进行（进模式时 setShelfView(false) 已切走），双保险再判一次。
+            PlaylistShelf({
+              playlists: this.playlists,
+              barHeight: this.barTotalHeight(),
+              bottomInset: CONTENT_END_OFFSET + this.safeBottom,
+              safeBottom: this.safeBottom,
+              exitRequest: this.shelfExitRequest,
+              onTakenChanged: (taken: boolean): void => {
+                AppStorage.setOrCreate(STORE_PL_BAR_SHELF_TAKEN, taken);
+              },
+              menuItems: (p: Playlist): MenuElement[] => this.playlistMenuItems(p),
+              onOpen: (p: Playlist): void => {
+                this.openPlaylist(p);
+              },
+              onPlay: (p: Playlist): void => {
+                this.playFromShelf(p);
+              },
+              onPlayTrack: (_p: Playlist, t: Track): void => {
+                this.playTrackFromShelf(t);
+              },
+              onCreate: (): void => {
+                this.openCreate();
+              },
+              showSearchEntry: !this.uiSettings.showHomeTabOn || this.uiSettings.liteModeOn,
+              onSearch: (): void => {
+                NavStackHolder.push('Search', undefined);
+              },
+              recentCount: this.recentCount,
+              recentTracks: this.recentTracks,
+              onOpenRecent: (): void => {
+                NavStackHolder.push('Recent', undefined);
+              },
+              onReorderPlaylist: (id: string, toIndex: number): void => {
+                this.onShelfReorder(id, toIndex);
+              }
+            })
           } else {
             List({ scroller: TabScrollerHolder.playlists }) {
               // 顶部空白占位条目：列表视口铺满全屏，条目起始位置在屏幕顶端（y=0）。
@@ -1604,6 +1994,50 @@ export struct PlaylistsPage {
                   },
                   (row: RowOf<Playlist>): string => this.plRowKey(row)
                 )
+              } else if (this.isWide()) {
+                // 16:9 长条卡片模式：多列按 listCols 排布（inlineCard 由行给页边距），
+                // 单列走 PlaylistWideCard 自带页边距 + 拖动排序（与长条单列同口径）。
+                if (this.listCols() > 1) {
+                  ForEach(
+                    makeRows<Playlist>(this.playlists, this.listCols()),
+                    (row: RowOf<Playlist>): void => {
+                      ListItem() {
+                        Row() {
+                          ForEach(row.slots, (slot: Playlist | null, slotIndex: number): void => {
+                            if (slot !== null) {
+                              Column() {
+                                this.PlaylistWideCard(slot, true)
+                              }
+                              .layoutWeight(1)
+                              .margin({ left: slotIndex > 0 ? TWO_COL_GAP_VP : 0 })
+                            } else {
+                              Blank().layoutWeight(1)
+                            }
+                          }, (slot: Playlist | null, slotIndex: number): string =>
+                            `${slotIndex}_${slot !== null ? slot.id : 'x'}`)
+                        }
+                        .width('100%')
+                        .padding({ left: ITEM_WIDE_CARD_EDGE, right: ITEM_WIDE_CARD_EDGE })
+                      }
+                    },
+                    (row: RowOf<Playlist>): string => `w${this.plRowKey(row)}`
+                  )
+                } else {
+                  ForEach(
+                    this.playlists,
+                    (p: Playlist): void => {
+                      ListItem() {
+                        this.PlaylistWideCard(p, false)
+                      }
+                    },
+                    (p: Playlist): string => `w${p.id}_${p.name}_${p.tracks.length}`
+                  )
+                    .onMove(this.selecting || this.picking
+                      ? undefined
+                      : (from: number, to: number): void => {
+                        this.onPlaylistMove(from, to);
+                      })
+                }
               } else if (this.listCols() > 1) {
                 // 多列长条行（横屏宽屏/平板）：歌单行按列数排布
                 // （PlaylistRow 同一份行内容，各槽各渲染一次）；拖动排序（onMove）

@@ -1,7 +1,7 @@
 /**
  * 播放设置页（按类别分五张分组卡片，SectionHeader 标类别）：
  *   · 播放：自动播放下一首 / 启动时自动播放 / 连接蓝牙自动播放 / 与其他应用同时播放 / 淡入淡出（SelectDialog 弹窗）
- *   · 播放页入口：倍速播放 / 在 B 站打开原视频 / 定时停止入口 / 限定播放进度入口 / 进入 UP 主页入口 / 单曲音量入口 / 分段列表入口 / 视频简介入口 / 桌面歌词入口
+ *   · 播放页入口：倍速播放 / 在 B 站打开原视频 / 在 PiLink 打开原视频 / 定时停止入口 / 限定播放进度入口 / 进入 UP 主页入口 / 单曲音量入口 / 分段列表入口 / 视频简介入口 / 桌面歌词入口
  *   · 歌词：拖动歌词跳进度（长按歌词面板有同款快捷开关，同一设置项）
  *   · 桌面歌词：锁定位置（系统组件能力；总开关已移至播放页功能行一键开 / 关，需先开启桌面歌词才能锁定）
  *   · 网络与音源：仅 WiFi 播放 / 播放音质（SelectDialog 弹窗）/ 播放线路（SelectDialog 弹窗）
@@ -17,12 +17,11 @@
 
 import {
   CONTENT_END_OFFSET,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
   STORE_PLAYBACK_SPEED_ENABLED,
   STORE_PLAYBACK_SPEED,
   STORE_AUDIO_MIX_ENABLED,
   STORE_OPEN_IN_BILI_ENABLED,
+  STORE_OPEN_IN_PILINK_ENABLED,
   STORE_SLEEP_TIMER_ENTRY_ENABLED,
   STORE_SKIP_INTRO_ENTRY_ENABLED,
   STORE_UP_SPACE_ENTRY_ENABLED,
@@ -30,9 +29,7 @@ import {
   STORE_CHAPTERS_ENTRY_ENABLED,
   STORE_DESC_ENTRY_ENABLED,
   STORE_FLOAT_LYRIC_ENTRY_ENABLED,
-  STORE_FLOAT_LYRIC_ENABLED,
-  STORE_DRAG_LYRIC_SEEK,
-  STORE_THEME_PRIMARY
+  STORE_DRAG_LYRIC_SEEK
 } from '../common/Constants';
 import {
   AppSettings,
@@ -42,10 +39,12 @@ import { DesktopLyricController } from '../service/DesktopLyricController';
 import { BarNarrowShell } from '../components/BarNarrowShell';
 import { AppPreferences } from '../preferences/AppPreferences';
 import { MusicPlayer } from '../player/MusicPlayer';
+import { UsbDacManager } from '../service/UsbDacManager';
+import { UsbDacDirectRenderer } from '../service/UsbDacDirectRenderer';
+import { describeDac } from '../model/UsbDacModels';
 import { NavStackHolder } from '../service/NavStackHolder';
 import { SelectDialog } from '@kit.ArkUI';
 import { showAppToast } from '../components/AppToast';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { TwoColumnLayout } from '../common/utils/TwoColumnList';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { NAV_TRANSITION_MS } from '../common/constants/InteractionConstants';
@@ -59,37 +58,98 @@ import { CDN_LINE_OPTIONS, CdnLineOption, cdnLineLabelOf } from '../utils/CdnLin
 import { QUALITY_OPTIONS, QualityOption, FADE_DURATION_OPTIONS, FadeDurationOption, fadeDurationLabelOf } from '../utils/SettingsShared';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
+import { PlayerState } from '../common/state/PlayerState';
 
-@Component
+@ComponentV2
 export struct PlaybackSettingsPage {
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  uiSettings: UiSettingsState = UiSettingsState.instance();
+  playerState: PlayerState = PlayerState.instance();
   /** 状态栏高度（vp）：HDS 标题栏 avoidLayoutSafeArea 后栏顶 = safeTop，内容让位量要含它 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：内容末尾让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 当前横竖屏（Index 常驻注册写入）：内容列 840 口径取值用 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /**
    * 设置快照。首帧零磁盘读：先默认值占位，aboutToAppear 延后一拍读真值；
    * 开关写入走 AppPreferences.updateSettings（从持久层真值起步，不存在
    * 「默认值被当真值覆盖写盘」的风险）。
    */
-  @State settings: AppSettings = DEFAULT_APP_SETTINGS;
+  @Local settings: AppSettings = DEFAULT_APP_SETTINGS;
   /** 品牌色（开关选中色）：EntryAbility 发布、外观页选色 / 切深浅重发布 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /**
    * 桌面歌词总开关镜像（实时）：桌面歌词由播放页功能行 / 系统组件侧随时切换，
    * 本页可能在导航栈底存活 —— 快照 settings 只在 aboutToAppear 重读会滞后，
    * 守卫「锁定歌词位置」前置条件必须订阅镜像取实时值。
    */
-  @StorageProp(STORE_FLOAT_LYRIC_ENABLED) floatLyricEnabled: boolean = false;
+  @Computed
+  get floatLyricEnabled(): boolean {
+    return this.uiSettings.floatLyricEnabled;
+  }
   /**
    * 拖动歌词跳进度开关镜像（实时）：本开关在「长按歌词面板」也有一处入口，
    * 本页可能在导航栈底存活 —— 快照 settings 只在 aboutToAppear 重读会滞后，
    * SuffixSwitch 选中态必须订阅镜像取实时值（两处入口同步的关键）。
    */
-  @StorageProp(STORE_DRAG_LYRIC_SEEK) dragLyricSeekOn: boolean = false;
+  @Computed
+  get dragLyricSeekOn(): boolean {
+    return this.uiSettings.dragLyricSeekOn;
+  }
+  /**
+   * USB DAC 输出镜像（阶段 1）：开关态 + 机型支持 + 能力摘要 + 是否已路由。
+   * 由 UsbDacManager 发布，本页可能在导航栈底存活 —— 必须订阅镜像取实时值，
+   * 设备插拔/路由被系统切走时 UI 才跟着变。
+   */
+  @Computed
+  get usbDacEnabled(): boolean {
+    return this.playerState.usbDacEnabled;
+  }
+  @Computed
+  get usbDacSupported(): boolean {
+    return this.playerState.usbDacSupported;
+  }
+  @Computed
+  get usbDacInfo(): string {
+    return this.playerState.usbDacInfo;
+  }
+  @Computed
+  get usbDacRouted(): boolean {
+    return this.playerState.usbDacRouted;
+  }
+  /** 系统当前是否正把音乐流输出到 USB（与 forced routed 区分：无需增强路由也可能为 true） */
+  @Computed
+  get usbDacActive(): boolean {
+    return this.playerState.usbDacActive;
+  }
+  @Computed
+  get usbDacRev(): number {
+    return this.playerState.usbDacRev;
+  }
   /**
    * 播放音质选择弹窗（SelectDialog 单选列表 + 取消）。
    * SelectDialog 的 selectedIndex / radioContent 是构造时定格的（CustomDialog
@@ -115,11 +175,14 @@ export struct PlaybackSettingsPage {
   }
 
   /** 子页转场的横移量（相对页面自身宽度）：转场代理里按 push/pop 方向临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，挂载时 initializeModifier 补上）
     this.syncTopBlurProgress();
+    // USB DAC 常是在 App 启动之后才插上的：启动那次扫描认不到，之后没人再扫，
+    // 副标题就会一直停在「未检测到 USB DAC」（真机踩过）。进页面主动重扫一次。
+    UsbDacManager.getInstance().refresh();
     // 偏好读取（getSettings 是 getSync 同步 IO）延后一拍，首帧 build 全程零磁盘读。
     setTimeout((): void => {
       this.settings = AppPreferences.getSettings();
@@ -136,6 +199,84 @@ export struct PlaybackSettingsPage {
 
   private toast(message: string, duration: number): void {
     showAppToast(message, duration);
+  }
+
+  /**
+   * USB DAC 副标题：机型能力 / 设备能力 / 是否正在输出，随 STORE_USB_DAC_* 实时刷新。
+   * 两种能力分开表述，避免把「不支持强制路由」误说成「不支持 USB DAC」：
+   *  - 强制路由（selectOutputDevice）需要 enhanced routing；
+   *  - 直通验证（AudioRenderer 按原生规格）只需要设备在线，本机可用。
+   */
+  private usbDacSubtitle(): string {
+    // 显式读一次镜像变量，确保 @Computed 变化时本方法被重新求值（建立 UI 依赖）
+    const rev: number = this.usbDacRev;
+    const supported: boolean = this.usbDacSupported;
+    const info: string = this.usbDacInfo;
+    const routed: boolean = this.usbDacRouted;
+    const state = UsbDacManager.getInstance().getState();
+    const dac = state.current;
+    const active: boolean = this.usbDacActive;
+    if (!supported) {
+      // 机型不支持强制路由；但已插入 DAC 时仍应如实展示设备与能力（直通测试可用）
+      if (dac !== null) {
+        const caps: string = describeDac(dac);
+        const name: string = dac.name.length > 0 ? dac.name : 'USB DAC';
+        const tail: string = active ? '系统已输出到 USB（非应用独占）' : '本机不支持强制路由';
+        return caps.length > 0
+          ? `已检测到 ${name}（${caps}）· ${tail}`
+          : `已检测到 ${name} · ${tail}`;
+      }
+      // 机型不支持强制路由，此刻也没有 DAC —— 两种可能（没插 / 插了但系统没枚举出来），
+      // 都不能只说「机型不支持」：那句会让用户以为插了也白插（拔线后就被这句误导过）。
+      return '未检测到 USB DAC · 本机不支持强制路由';
+    }
+    if (rev < 0 || (info.length === 0 && !routed)) {
+      return '未检测到 USB DAC';
+    }
+    if (state.label.length === 0) {
+      return '未检测到 USB DAC';
+    }
+    return `${state.label} · 应用级输出，系统仍可能重采样`;
+  }
+
+  /** DAC 输出测试副标题：只看设备是否在线（不依赖强制路由能力） */
+  private usbDacTestSubtitle(): string {
+    const rev: number = this.usbDacRev;
+    const state = UsbDacManager.getInstance().getState();
+    const dac = state.current;
+    if (dac === null) {
+      return '未检测到 USB DAC，请插入后重试';
+    }
+    const caps: string = describeDac(dac);
+    const name: string = dac.name.length > 0 ? dac.name : 'USB DAC';
+    return caps.length > 0
+      ? `按原生规格播 2 秒测试音 · ${name}（${caps}）`
+      : `按原生规格播 2 秒测试音 · ${name}`;
+  }
+
+  /** 切换 USB DAC 输出：异步下发强制路由，UI 由 STORE_USB_DAC_* 镜像刷新 */
+  private toggleUsbDac(v: boolean): void {
+    void UsbDacManager.getInstance().setEnabled(v);
+  }
+
+  /**
+   * DAC 输出测试（阶段 3 直通验证）：按当前 DAC 能力配置 AudioRenderer，
+   * 播 2 秒 440Hz 测试音，用 getCurrentOutputDevicesSync 校验实际输出。
+   * 前置：机型支持 + 检测到 DAC；否则提示原因，不跑测试。
+   */
+  private async runUsbDacTest(): Promise<void> {
+    const mgr: UsbDacManager = UsbDacManager.getInstance();
+    const state = mgr.getState();
+    // ⚠️ 直通测试**不需要**增强路由能力：它验证的是「按 DAC 原生规格建 AudioRenderer +
+    // 实际输出校验」，与强制路由是两件事。真机实测本机 enhanced routing=false，
+    // 若沿用 isSupported() 门禁会导致插了 DAC 也永远点不到测试。
+    if (state.current === null) {
+      this.toast('未检测到 USB DAC，请插入后重试', 1800);
+      return;
+    }
+    this.toast(`正在测试 ${state.current.name}（2 秒测试音）…`, 1800);
+    const r = await UsbDacDirectRenderer.getInstance().test(state.current);
+    this.toast(r.message, 3000);
   }
 
   /**
@@ -389,15 +530,25 @@ export struct PlaybackSettingsPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
       List({ scroller: this.pageScroller }) {
         // 顶部空白占位条目（官方沉浸口径）：高度 = safeTop + 56（MINI 标题栏），
         // 静止位首个真实条目恰从栏底起排，滚动时从材质下方穿过。
-        ListItem() {
-          Row()
-            .width('100%')
-            .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+        if (!this.embedded) {
+          ListItem() {
+            Row()
+              .width('100%')
+              .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+          }
         }
 
         ListItem() {
@@ -551,6 +702,47 @@ export struct PlaybackSettingsPage {
 
             CardDivider()
 
+            // USB DAC 输出（阶段 1）：应用级强制路由到 USB 声卡 + 能力匹配。
+            // ⚠️ 边界：三方应用无法做 bit-perfect 物理独占，系统仍可能重采样 ——
+            // 副标题如实说明，开关在不支持机型上置灰（点击仍提示）。
+            HdsListItemCard({
+              textItem: {
+                primaryText: { text: 'USB DAC 输出' },
+                secondaryText: { text: this.usbDacSubtitle() }
+              },
+              suffixItem: new SuffixSwitch({
+                isCheck: this.usbDacEnabled,
+                selectColor: this.themePrimary,
+                enable: this.usbDacSupported,
+                onChange: (v: boolean): void => {
+                  this.toggleUsbDac(v);
+                }
+              }),
+              cardBackgroundColor: Color.Transparent,
+              cardPrefixMargin: 0,
+              cardSuffixMargin: 0
+            })
+
+            CardDivider()
+
+            // DAC 输出测试（阶段 3）：按 DAC 能力创建 AudioRenderer 播 2 秒测试音，
+            // 校验实际输出设备。验证工具，非主播放链路。
+            HdsListItemCard({
+              textItem: {
+                primaryText: { text: 'DAC 输出测试' },
+                secondaryText: { text: this.usbDacTestSubtitle() }
+              },
+              suffixItem: new SuffixArrowIconText({ endArrow: {} }),
+              cardBackgroundColor: Color.Transparent,
+              cardPrefixMargin: 0,
+              cardSuffixMargin: 0,
+              onClick: (): void => {
+                void this.runUsbDacTest();
+              }
+            })
+
+            CardDivider()
+
             // 淡入淡出：切歌旧曲淡出/新曲淡入、暂停淡出/恢复淡出的音量过渡时长
             //（SelectDialog 档位弹窗；关 = 现状瞬切，仅保留首播一次性 800ms 淡入）。
             // 播放内核每次过渡开始时就近读偏好，改完下一次过渡立即生效；
@@ -667,6 +859,34 @@ export struct PlaybackSettingsPage {
                   AppStorage.setOrCreate(STORE_OPEN_IN_BILI_ENABLED, v);
                   if (turningOn) {
                     this.toast('已开启：播放页可跳转 B 站原视频', 1500);
+                  }
+                }
+              }),
+              cardBackgroundColor: Color.Transparent,
+              cardPrefixMargin: 0,
+              cardSuffixMargin: 0
+            })
+
+            CardDivider()
+
+            // 在 PiLink 打开原视频：开启后播放页功能行出现跳转 PiLink 入口
+            //（ControlAreaComponent，包名 com.chai.Pilink，与 B 站入口同口径，
+            // 支持分 P 精确定位）。
+            HdsListItemCard({
+              textItem: {
+                primaryText: { text: '在 PiLink 打开原视频' }
+              },
+              suffixItem: new SuffixSwitch({
+                isCheck: this.settings.openInPilinkEnabled,
+                selectColor: this.themePrimary,
+                onChange: (v: boolean): void => {
+                  const turningOn: boolean = v && !this.settings.openInPilinkEnabled;
+                  this.update((s: AppSettings): void => {
+                    s.openInPilinkEnabled = v;
+                  });
+                  AppStorage.setOrCreate(STORE_OPEN_IN_PILINK_ENABLED, v);
+                  if (turningOn) {
+                    this.toast('已开启：播放页可跳转 PiLink 原视频', 1500);
                   }
                 }
               }),
@@ -1056,7 +1276,7 @@ export struct PlaybackSettingsPage {
       // 底部让位：列表末尾可滚动至手势区上方，不被遮挡
       .contentEndOffset(CONTENT_END_OFFSET + this.safeBottom)
       // 大屏适配：内容列收窄居中（走 TwoColumnLayout.contentMaxWidth）
-      .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+      .constraintSize({ maxWidth: this.embedded ? 10000 : TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
       // 自绘渐变模糊层驱动：逐帧更新 + 停止校准终态（渐变软边由 overlay 承担）
       .onDidScroll((xOffset: number, yOffset: number): void => {
         this.syncTopBlurProgress();
@@ -1066,11 +1286,21 @@ export struct PlaybackSettingsPage {
       })
 
       // 顶栏渐变模糊层：盖 List 内容之上（z 序低于 HDS titleBar），进度命令式驱动
-      TopGradientBlurOverlay({
-        barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
-        updater: this.topBlurUpdater
-      })
+      if (!this.embedded) {
+        TopGradientBlurOverlay({
+          barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
+          updater: this.topBlurUpdater
+        })
       }
+      }
+      .width('100%')
+      .height('100%')
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏：材质 / 滚动模糊 / 温控统一由 HdsTitleBarStyle 决策
     //（HDS 内置滚动效果关闭：渐变模糊由自绘 TopGradientBlurOverlay 承担，防双重模糊）
@@ -1093,6 +1323,11 @@ export struct PlaybackSettingsPage {
     })
     // 系统返回拦截（播放页 overlay 打开时吞掉返回，否则走默认 pop）
     .onBackPressed((): boolean => handleSubPageBackPress())
+    // 每次可见都重扫一次 USB DAC：本页可能常驻导航栈（aboutToAppear 只跑一次），
+    // 而 DAC 往往是页面已经开着的时候才插上的 —— 不重扫就会一直显示「未检测到」。
+    .onShown((): void => {
+      UsbDacManager.getInstance().refresh();
+    })
     // 内容避让（官方组件级沉浸口径，AboutPage 同款）；内容层避让由 plain padding 自理
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
   }

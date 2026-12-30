@@ -246,10 +246,10 @@ export function ensureLazyPageLoaded(name: string): Promise<void> {
  * 懒加载路由宿主：navDestination 的 pageMap 统一渲染本组件，
  * 模块就绪后切换为真实页面内容；未就绪时显示加载动效（预热生效后基本不出现）。
  */
-@Component
+@ComponentV2
 export struct LazyDest {
-  @Prop name: string;
-  @State private pageBuilder: LazyBuilder | null = null;
+  @Param name: string = '';
+  @Local private pageBuilder: LazyBuilder | null = null;
 
   aboutToAppear(): void {
     const cached: LazyBuilder | undefined = getLazyBuilder(this.name);

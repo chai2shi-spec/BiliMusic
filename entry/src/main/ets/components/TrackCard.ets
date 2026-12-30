@@ -25,25 +25,20 @@
  * TrackItem.ets 的模块私有类，错峰逻辑不跨文件复用；网格条目挂载即显示，
  * 滚动中懒加载为主，错峰收益小。
  *
- * @Reusable 复用陷阱：各页面传参子集不同（RecentPage 传 heardText、
+ * @ReusableV2 复用（V2 语义）：各页面传参子集不同（RecentPage 传 heardText、
  * PlaylistDetail 传 downloaded、多选页传 selecting/selected，HomePage /
- * SearchPage / UpSpacePage 不传），复用池跨页面共享 —— 复用进未传参的调用
- * 点时 @Prop 被置 undefined，`heardText.length` 直接闪退（CoverImage v1.3.5
- * 线上崩溃同类）。aboutToReuse 统一回落缺省项（reuseParamMissing 见
- * utils/ReuseUtil.ts），读取处再以 `??` 空安全双保险。
+ * SearchPage / UpSpacePage 不传），复用池跨页面共享 —— V2 复用时未传的
+ * @Param 自动回落本地默认值，无 V1「未传参被置 undefined」的闪退风险
+ * （CoverImage v1.3.5 线上崩溃同类问题在 V2 下结构性消除）。
  */
 
 import { Track, buildTrack } from '../model/MusicModels';
 import { toThumbUrl } from '../utils/TextUtil';
 import { CoverImage } from './CoverImage';
 import { PRESS_ANIM_MS } from '../common/constants/InteractionConstants';
-import {
-  STORE_CURRENT_TRACK,
-  STORE_THEME_DEEP,
-  STORE_THEME_PRIMARY
-} from '../common/Constants';
+import { ThemeState } from '../common/state/ThemeState';
+import { PlayerState } from '../common/state/PlayerState';
 import { MaterialCompat } from '../utils/MaterialCompat';
-import { reuseParamMissing } from '../utils/ReuseUtil';
 
 /** 「⋯」圆钮边长（视觉 16px 字号居中留白）：网格内对 44vp 触达下限的折衷（见头注释） */
 const CARD_MORE_HIT: number = 36;
@@ -53,71 +48,51 @@ const CARD_PRESS_SCALE: number = 0.96;
 
 /** 「正在播放」整卡高亮底色的透明度：与 TrackItem 整行高亮同档 */
 const PLAYING_TINT_ALPHA: number = 0.10;
-
-@Reusable
-@Component
+@ReusableV2
+@ComponentV2
 export struct TrackCard {
-  @Prop track: Track = buildTrack({});
+  @Param track: Track = buildTrack({});
   /** 「⋯」的标准菜单项（bindMenu 的 MenuElement 数组由父页面提供，同 TrackItem） */
-  moreMenuItems: (track: Track) => MenuElement[] = (_track: Track): MenuElement[] => [];
+  @Param moreMenuItems: (track: Track) => MenuElement[] = (_track: Track): MenuElement[] => [];
   /** 整卡点击回调（播放），由父页面提供 */
-  onPlay: (track: Track) => void = (_track: Track): void => {};
+  @Param onPlay: (track: Track) => void = (_track: Track): void => {};
   /** 已下载徽标（歌单详情传 true，其余页面不传）：封面左上小胶囊 */
-  @Prop downloaded: boolean = false;
+  @Param downloaded: boolean = false;
   /** 「上次听到 x:xx」（最近播放页续播提示）：空串整块不渲染 */
-  @Prop heardText: string = '';
-  /** 主题深色（选中勾选圈实底）：跟随切色刷新 */
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
-  /** 当前播放曲目（AppStorage 订阅）：正在播放的卡片整卡高亮 + 标题主题色，切歌自动跟随 */
-  @StorageProp(STORE_CURRENT_TRACK) currentTrack: Track | null = null;
-  /** 主题色运行时值：正在播放卡片的高亮底色与标题颜色跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Param heardText: string = '';
+  /** 主题深色（选中勾选圈实底）：跟随切色刷新（V2 域类订阅） */
+  theme: ThemeState = ThemeState.instance();
+  /** 当前播放曲目（V2 域类订阅）：正在播放的卡片整卡高亮 + 标题主题色，切歌自动跟随 */
+  player: PlayerState = PlayerState.instance();
   /**
    * 多选模式开关（可选）：true = 整卡点击切换选中而非播放、隐藏「⋯」、
    * 封面右上显示勾选圈。默认 false —— 共用页面不传时布局与交互零改动零影响。
    */
-  @Prop selecting: boolean = false;
+  @Param selecting: boolean = false;
   /** 本卡是否选中：父页面 selectedIds 驱动，勾选圈只读回显 */
-  @Prop selected: boolean = false;
+  @Param selected: boolean = false;
   /** 选择模式下点卡 / 点勾选圈的切换回调 */
-  onToggleSelect: (track: Track) => void = (_track: Track): void => {};
+  @Param onToggleSelect: (track: Track) => void = (_track: Track): void => {};
   /** 按压缩放（本卡独占动画状态，见头注释） */
-  @State pressScale: number = 1;
+  @Local pressScale: number = 1;
+  /** PC 右键菜单开关：右键卡片弹出与「⋯」相同的标准菜单（bindMenu isShow 受控） */
+  @Local contextMenuOpen: boolean = false;
 
-  /**
-   * @Reuse 复用陷阱兜底（与 CoverImage.aboutToReuse 同模式）：各页面传参
-   * 子集不同（见头注释「@Reusable 复用陷阱」段），复用进来先把缺省项回落
-   * 默认值 —— 未传的 @Prop 被置 undefined，`heardText.length`（下方续播
-   * 提示行）会直接闪退。
-   */
-  aboutToReuse(params: Record<string, Object>): void {
-    if (reuseParamMissing(params, 'track')) {
-      this.track = buildTrack({});
-    }
-    if (reuseParamMissing(params, 'downloaded')) {
-      this.downloaded = false;
-    }
-    if (reuseParamMissing(params, 'heardText')) {
-      this.heardText = '';
-    }
-    if (reuseParamMissing(params, 'selecting')) {
-      this.selecting = false;
-    }
-    if (reuseParamMissing(params, 'selected')) {
-      this.selected = false;
-    }
+  aboutToReuse(): void {
+    this.pressScale = 1;
+    this.contextMenuOpen = false;
   }
 
   /** 本卡是否正在播放：id 精确匹配（TrackItem / QueueSheet 同一语义，多 P 条目 id 唯一） */
   private isPlayingTrack(): boolean {
-    const cur: Track | null = this.currentTrack;
+    const cur: Track | null = this.player.currentTrack;
     return cur !== null && cur.id === this.track.id;
   }
 
   /** 卡背景：正在播放 = 淡主题色高亮；否则透明 */
   private cardBackground(): ResourceColor {
     return this.isPlayingTrack()
-      ? MaterialCompat.withAlpha(this.themePrimary, PLAYING_TINT_ALPHA)
+      ? MaterialCompat.withAlpha(this.theme.themePrimary, PLAYING_TINT_ALPHA)
       : Color.Transparent;
   }
 
@@ -184,10 +159,10 @@ export struct TrackCard {
           .height(22)
           .borderRadius(11)
           .justifyContent(FlexAlign.Center)
-          .backgroundColor(this.selected ? this.themeDeep : Color.Transparent)
+          .backgroundColor(this.selected ? this.theme.themeDeep : Color.Transparent)
           .border({
             width: 1.5,
-            color: this.selected ? this.themeDeep : Color.White
+            color: this.selected ? this.theme.themeDeep : Color.White
           })
           .margin({ top: 13, right: 13 })
           .accessibilityText(this.selected ? '已选中' : '未选中')
@@ -205,7 +180,7 @@ export struct TrackCard {
       Column() {
         Text(this.track.title)
           .fontSize(13)
-          .fontColor(this.isPlayingTrack() ? this.themePrimary : $r('app.color.text_primary'))
+          .fontColor(this.isPlayingTrack() ? this.theme.themePrimary : $r('app.color.text_primary'))
           .maxLines(2)
           .textOverflow({ overflow: TextOverflow.Ellipsis })
           .lineHeight(17)
@@ -217,8 +192,7 @@ export struct TrackCard {
       .margin({ top: 6 })
 
       // 「上次听到 x:xx」：最近播放续播提示，其余页面空串整块不渲染。
-      // `??` 双保险：复用兜底失效（理论上不会）也不闪退（见 aboutToReuse 注释）。
-      if ((this.heardText ?? '').length > 0) {
+      if (this.heardText.length > 0) {
         Text(this.heardText)
           .fontSize(12)
           .fontColor($r('app.color.text_tertiary'))
@@ -259,6 +233,21 @@ export struct TrackCard {
         return;
       }
       this.onPlay(this.track);
+    })
+    // PC 鼠标：悬停高亮 + 右键弹出与「⋯」相同的标准菜单
+    .hoverEffect(HoverEffect.Highlight)
+    .bindMenu(this.contextMenuOpen, this.moreMenuItems(this.track), {
+      placement: Placement.BottomLeft,
+      onDisappear: (): void => {
+        this.contextMenuOpen = false;
+      }
+    })
+    .onMouse((event?: MouseEvent): void => {
+      if (event !== undefined && event.button === MouseButton.Right
+        && event.action === MouseAction.Press && !this.selecting) {
+        event.stopPropagation();
+        this.contextMenuOpen = true;
+      }
     })
   }
 }

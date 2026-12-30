@@ -3,12 +3,13 @@
  *
  * · MusicHome CategoryChipsSection 的 V1 移植：横向滚动的分类 pill
  *   （36 高 / radius 18 / 图标 16 + 文字 12 / 选中 500 字重反白），
- *   与 SearchPage 二级页拆分配套 —— 首页页签为「推荐/热歌榜/音乐中心/
- *   热门歌单」四 chip（热歌榜 = 网易云热歌榜单曲列表，HomePage ranking
- *   分支；热门歌单 = 网易云热门歌单网格，HomePage netease 分支），搜索独立成二级页。
+ *   与 SearchPage 二级页拆分配套 —— 首页页签为「每日荐/热歌单/热歌榜/
+ *   音乐库」四 chip（热歌榜 = 网易云热歌榜单曲列表，HomePage ranking
+ *   分支；热歌单 = 网易云热门歌单网格，HomePage netease 分支），搜索独立成二级页。
  *
- * · 选中态经 AppStorage 双向状态 STORE_SEARCH_TAB：
- *   HomeCategoryChips 点击写 → HomePage @StorageLink 读并切换内容分支；
+ * · 选中态经 AppStorage 共享状态 STORE_SEARCH_TAB：
+ *   HomeCategoryChips 点击 setOrCreate 写 → StoreSync 镜像到 SearchUiState，
+ *   HomePage @Computed 读并切换内容分支；
  *   HomePage 内部跳转（如空态重试不改 tab）不反向影响 chip。
  * · 四 chip 固定不可配置：与 HomePage 的内容分支一一对应，
  *   动态化没有需求方，静态表更利于 LazyForEach key 稳定。
@@ -22,11 +23,10 @@
  *   选中底 = 主题粉、图标文字反白，未选中 = bg_card 底 + 主文字色。
  */
 
-import {
-  STORE_SEARCH_TAB,
-  STORE_THEME_PRIMARY
-} from '../common/Constants';
+import { STORE_SEARCH_TAB } from '../common/Constants';
 import { NAV_H_PADDING } from '../utils/NavTitleStyle';
+import { SearchUiState } from '../common/state/SearchUiState';
+import { ThemeState } from '../common/state/ThemeState';
 
 /** 单个分类 chip 的展示模型（图标 + 文案 + tab key） */
 export interface CategoryChipUi {
@@ -39,23 +39,31 @@ export interface CategoryChipUi {
 }
 
 /**
- * 四分类 chip 静态表（模块级导出，顺序即展示顺序：推荐 / 热门歌单 / 热歌榜 /
- * 音乐中心）：chip 条本体与 Index 导航栏滚动联动的 tab 图标共用同一份图标 / key
+ * 四分类 chip 静态表（模块级导出，顺序即展示顺序：每日荐 / 热歌单 / 热歌榜 /
+ * 音乐库）：chip 条本体与 Index 导航栏滚动联动的 tab 图标共用同一份图标 / key
  * （单一来源，两处不会漂移）。Index 侧图标 40×40 圆按钮复用同 icon。
  */
 export const HOME_CATEGORY_CHIPS: CategoryChipUi[] = [
-  { key: 'recommend', title: '推荐', icon: $r('app.media.home_cat_recommend') },
-  { key: 'netease', title: '热门歌单', icon: $r('app.media.home_cat_playlist') },
+  { key: 'recommend', title: '每日荐', icon: $r('app.media.home_cat_recommend') },
+  { key: 'netease', title: '热歌单', icon: $r('app.media.home_cat_playlist') },
   { key: 'ranking', title: '热歌榜', icon: $r('app.media.home_cat_ranking') },
-  { key: 'center', title: '音乐中心', icon: $r('app.media.home_cat_center') }
+  { key: 'center', title: '音乐库', icon: $r('app.media.home_cat_center') }
 ];
 
-@Component
+@ComponentV2
 export struct HomeCategoryChips {
-  /** 双向：chip 选中 ↔ HomePage 内容分支（AppStorage 共享） */
-  @StorageLink(STORE_SEARCH_TAB) tab: string = 'recommend';
+  searchUi: SearchUiState = SearchUiState.instance();
+  theme: ThemeState = ThemeState.instance();
+  /** 双向：chip 选中 ↔ HomePage 内容分支（AppStorage 共享，写经 setOrCreate） */
+  @Computed
+  get tab(): string {
+    return this.searchUi.searchTab;
+  }
   /** 主题色主色：选中 chip 底色跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /** 四分类 chip 表：引用模块级导出常量（见 HOME_CATEGORY_CHIPS 注释） */
   private chips: CategoryChipUi[] = HOME_CATEGORY_CHIPS;
 
@@ -96,7 +104,8 @@ export struct HomeCategoryChips {
     .alignItems(VerticalAlign.Center)
     .justifyContent(FlexAlign.Center)
     .onClick((): void => {
-      this.tab = item.key;
+      // 写穿 AppStorage（唯一事实源），StoreSync 镜像回域类驱动选中态刷新
+      AppStorage.setOrCreate(STORE_SEARCH_TAB, item.key);
     })
   }
 

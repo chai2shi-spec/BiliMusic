@@ -6,10 +6,11 @@
  * 下半置顶评论（getTopReply：UP 置顶楼优先，无置顶回落热门首评，
  * 标签按 isTop 切换「置顶评论 / 热门评论」）。
  *
- * 懒加载：弹层开关 @Link showSheet 经 @Watch 监听 —— 每次置 true 时按当前曲
+ * 懒加载：弹层开关 @Param showSheet 经 @Monitor 监听 —— 每次置 true 时按当前曲
  * 并行拉取简介与评论（aid 缺失时先 await view 结果取 aid 再拉评论），
  * 两者各自失败独立降级（互不影响，只标记对应分区失败态）。
- * 宿主约定（ChapterSheet / QueueSheet 同款）：bindSheet 挂载本组件。
+ * 宿主约定（ChapterSheet / QueueSheet 同款）：bindSheet 挂载本组件，
+ * 弹层开关以 @Param 只读传入（本组件不自行关闭，由宿主点外区 / 下拉关闭）。
  * 弹层高度：宿主用 SheetSize.FIT_CONTENT（内容自适应，固定半屏会在内容偏短时
  * 下方大片留白）—— 故本组件根节点不能用百分比高（FIT_CONTENT 文档约束），
  * 超长内容靠 maxScrollHeightVp 的 constraintSize 上限在内部滚动。
@@ -17,12 +18,8 @@
 
 import { Track, TopReplyResult, VideoDetail } from '../../model/MusicModels';
 import { getTopReply, getVideoDetail } from '../../api/BilibiliApi';
-import {
-  STORE_CURRENT_TRACK,
-  STORE_WINDOW_HEIGHT_VP,
-  STORE_WINDOW_WIDTH_VP,
-  STORE_SAFE_TOP
-} from '../../common/Constants';
+import { PlayerState } from '../../common/state/PlayerState';
+import { LayoutState } from '../../common/state/LayoutState';
 
 /** 评论发布时间（Unix 秒）→ "YYYY-MM-DD" */
 function formatReplyDate(ctimeSec: number): string {
@@ -46,32 +43,31 @@ const DESC_COLLAPSED_MAX_LINES: number = 8;
 /** 简介长文判定阈值（字符数，与折叠行数配合的粗粒度启发式） */
 const DESC_LONG_TEXT_THRESHOLD: number = 160;
 
-@Component
+@ComponentV2
 export struct DescSheet {
+  playerState: PlayerState = PlayerState.instance();
   /** 当前曲（弹层打开时按它取 bvid / aid 拉数据） */
-  @StorageProp(STORE_CURRENT_TRACK) currentTrack: Track | null = null;
-  /** 宿主弹层开关：置 true 时触发懒加载 */
-  @Link @Watch('onShowChanged') showSheet: boolean;
+  @Computed get currentTrack(): Track | null {
+    return this.playerState.currentTrack;
+  }
+  /** 宿主弹层开关（@Param 只读）：置 true 时触发懒加载 */
+  @Param showSheet: boolean = false;
   /** 加载中（简介与评论任一在途即为 true，全部落定后置 false） */
-  @State loading: boolean = false;
+  @Local loading: boolean = false;
   /** 视频简介正文（trim 后为空串 = 无简介，走空态） */
-  @State descText: string = '';
+  @Local descText: string = '';
   /** 简介加载失败标记（网络 / 风控拦截等，独立于评论区降级） */
-  @State descFailed: boolean = false;
+  @Local descFailed: boolean = false;
   /** 简介长文展开态（false = 折叠到行数上限 + 「展开」按钮） */
-  @State descExpanded: boolean = false;
+  @Local descExpanded: boolean = false;
   /** 置顶评论（null = 无评论或尚未加载完） */
-  @State reply: TopReplyResult | null = null;
+  @Local reply: TopReplyResult | null = null;
   /** 评论加载失败标记（独立于简介区降级） */
-  @State replyFailed: boolean = false;
+  @Local replyFailed: boolean = false;
   /** 加载竞态令牌：弹层关了再开 / 切歌后重开时，旧在途结果作废 */
   private loadSeq: number = 0;
-  /** 窗口高（vp，EntryAbility 首帧发布）：FIT_CONTENT 内容滚动上限计算 */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
-  /** 窗口宽（vp）：大窗 POPUP 档系统上限按窗口短边 90% 取 */
-  @StorageProp(STORE_WINDOW_WIDTH_VP) windowWidthVp: number = 0;
-  /** 顶部安全区（vp）：手机底部弹层可达高度扣除 */
-  @StorageProp(STORE_SAFE_TOP) safeTopVp: number = 0;
+  /** 布局镜像（窗口尺寸 / 安全区，EntryAbility 发布 → LayoutState） */
+  layout: LayoutState = LayoutState.instance();
 
   /**
    * 内容滚动区高度上限（vp）。FIT_CONTENT 下 Scroll 必须有界：超长内容
@@ -81,13 +77,13 @@ export struct DescSheet {
    * 镜像未就绪（0）回落常规手机可用高度，宁短勿裁。
    */
   private maxScrollHeightVp(): number {
-    if (this.windowHeightVp <= 0) {
+    if (this.layout.windowHeightVp <= 0) {
       return 480;
     }
-    const safeTop: number = this.safeTopVp > 0 ? this.safeTopVp : 36;
-    const bottomCap: number = this.windowHeightVp - safeTop - 8 - 16;
-    if (this.windowWidthVp >= 840) {
-      const shortSide: number = Math.min(this.windowWidthVp, this.windowHeightVp);
+    const safeTop: number = this.layout.safeTop > 0 ? this.layout.safeTop : 36;
+    const bottomCap: number = this.layout.windowHeightVp - safeTop - 8 - 16;
+    if (this.layout.windowWidthVp >= 840) {
+      const shortSide: number = Math.min(this.layout.windowWidthVp, this.layout.windowHeightVp);
       const popupCap: number = shortSide * 0.9 - 16;
       return Math.max(240, Math.round(Math.min(bottomCap, popupCap)));
     }
@@ -95,7 +91,7 @@ export struct DescSheet {
   }
 
   aboutToAppear(): void {
-    // bindSheet 首次构建内容时 @Link 已是 true，@Watch 不触发（初始化不回调），
+    // bindSheet 首次构建内容时 showSheet 已是 true，@Monitor 不触发（初始化不回调），
     // 这里兜底首发加载；组件实例复用的后续开合走 onShowChanged。
     if (this.showSheet) {
       this.loadContent();
@@ -103,7 +99,8 @@ export struct DescSheet {
   }
 
   /** 弹层每次打开（showSheet 置 true）按当前曲重拉（切歌后重开拿新曲数据） */
-  private onShowChanged(): void {
+  @Monitor('showSheet')
+  onShowChanged(mon: IMonitor): void {
     if (this.showSheet) {
       this.loadContent();
     }

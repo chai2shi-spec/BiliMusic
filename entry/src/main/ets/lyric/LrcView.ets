@@ -155,35 +155,35 @@ function parseAreaLength(len: Length): number {
   return 0;
 }
 
-@Component
+@ComponentV2
 export struct LrcView {
-  @Prop @Watch('onTimeUpdated') lyricMilliSecondsTime: number = 0;
-  /** ⚠️ @Link 引用共享（免 @Prop 深拷贝）：本组件对歌词数组只读，绝不 mutate */
-  @Link @Watch('onLyricUpdated') mLrcEntryList: Array<LrcEntry>;
-  @Prop @Watch('onEffectChanged') lyricScrollEffect: LyricScrollEffect = LyricScrollEffect.Line;
+  @Param lyricMilliSecondsTime: number = 0;
+  /** 引用共享（@Param 传引用，免深拷贝）：本组件对歌词数组只读，绝不 mutate */
+  @Param mLrcEntryList: Array<LrcEntry> = [];
+  @Param lyricScrollEffect: LyricScrollEffect = LyricScrollEffect.Line;
   /** 播放状态：暂停时挂起滚动补间，同时冻结本机时钟外推 */
-  @Prop @Watch('playLyrics') isPlay: boolean = false;
+  @Param isPlay: boolean = false;
   /** 歌词水平居中：true = 每行以歌词区水平中心绘制（Apple Music 风格），false = 左对齐（默认） */
-  @Prop @Watch('onAlignmentChanged') lyricCentered: boolean = false;
+  @Param lyricCentered: boolean = false;
   /**
    * 歌词页可见性门控（SM/阔折叠由外层 Swiper 下标 === 1 派生；md/lg 分栏恒 true）。
    * inactive 期间跳过一切绘制 / 换行唤醒 / 滚动补间（锚点等数据记账照常）——
    * 滑切动画全程主线程零突发，settle 后 onActiveChanged 单次对齐落位。
    */
-  @Prop @Watch('onActiveChanged') pageActive: boolean = true;
+  @Param pageActive: boolean = true;
   /**
    * 常规行字号（vp，默认 20）：封面舞台按窗口高度分档透传（22/19）。
-   * 字号影响折行 / 行高 / 副行截断 —— 变化时布局缓存必须失效（@Watch
+   * 字号影响折行 / 行高 / 副行截断 —— 变化时布局缓存必须失效（@SyncMonitor
    * onTextSizeChanged），与 onAlignmentChanged 的「只重绘」不同。
    */
-  @Prop @Watch('onTextSizeChanged') normalTextSize: number = 20;
+  @Param normalTextSize: number = 20;
   /** 当前行字号（vp，默认 24）：封面舞台分档透传（30/26），同上失效重建 */
-  @Prop @Watch('onTextSizeChanged') currentTextSize: number = 24;
-  lyricTopPosition: LyricTopPosition = LyricTopPosition.Top;
+  @Param currentTextSize: number = 24;
+  @Param lyricTopPosition: LyricTopPosition = LyricTopPosition.Top;
   /** 拖动歌词跳进度开关（设置镜像透传，默认关）：开启后拖动松手经 onDragSeek 跳转；关闭时拖动仅浏览（现状行为） */
-  @Prop dragSeekEnabled: boolean = false;
+  @Param dragSeekEnabled: boolean = false;
   /** 拖动跳转回调：松手时携带目标行起始时间（ms，歌词时间轴——宿主收到后自行补偿整体偏移再 seek） */
-  onDragSeek: (lineStartMs: number) => void = (): void => {
+  @Param onDragSeek: (lineStartMs: number) => void = (): void => {
   };
   /** 拖动跳转预览行（NONE_LINE = 未激活预览）：拖动中指向「松手将跳到的行」 */
   private seekPreviewLine: number = NONE_LINE;
@@ -324,7 +324,8 @@ export struct LrcView {
    * 暂停：冻结外推（audioNow 直接返回锚点值）并停掉换行唤醒，
    * 但**不重绘** —— 锚点值比真实暂停位置最多早 500ms，此时重绘会让歌词倒退一行。
    */
-  playLyrics(): void {
+  @SyncMonitor('isPlay')
+  playLyrics(m: IMonitor): void {
     if (this.isPlay) {
       this.baseLocalMs = Date.now();
       if (this.animator !== null) {
@@ -607,7 +608,8 @@ export struct LrcView {
   }
 
   /** 滚动效果切换：保持当前偏移重绘（不同效果绘制分支不同）；未激活跳过，激活时对齐重绘 */
-  onEffectChanged(): void {
+  @SyncMonitor('lyricScrollEffect')
+  onEffectChanged(m: IMonitor): void {
     if (!this.pageActive) {
       return;
     }
@@ -621,7 +623,8 @@ export struct LrcView {
    * 居中只改「x 起点 + textAlign」，不影响高度 / 折行 / 副行截断
    * （全是纯宽度测量）—— 布局缓存无需失效，浏览态也按浏览偏移照常重绘。
    */
-  onAlignmentChanged(): void {
+  @SyncMonitor('lyricCentered')
+  onAlignmentChanged(m: IMonitor): void {
     if (!this.pageActive) {
       return;
     }
@@ -630,12 +633,13 @@ export struct LrcView {
 
   /**
    * 歌词字号切换（封面舞台按窗口高度分档透传，normalTextSize /
-   * currentTextSize 双写同触发，第二个 @Watch 到达时缓存已失效为幂等）：
+   * currentTextSize 双写同触发，第二个 @SyncMonitor 到达时缓存已失效为幂等）：
    * 字号影响折行 / 行高 / 副行截断 —— 与 onAlignmentChanged 的「保持偏移
    * 重绘」不同，布局缓存必须失效，且行高变化后旧偏移口径作废 → 瞬时
    * 对齐到当前行（不做跨行补间）。未激活只失效，激活时一次做完。
    */
-  onTextSizeChanged(): void {
+  @SyncMonitor('normalTextSize', 'currentTextSize')
+  onTextSizeChanged(m: IMonitor): void {
     this.invalidateLayout();
     if (!this.pageActive) {
       return;
@@ -1227,7 +1231,8 @@ export struct LrcView {
   }
 
   /** 歌词内容变化：停掉在跑的动画与唤醒，瞬时对齐到当前行（切歌不滑行） */
-  onLyricUpdated(): void {
+  @SyncMonitor('mLrcEntryList')
+  onLyricUpdated(m: IMonitor): void {
     this.cancelWake();
     // 歌词换批：行高 / 折行 / 副行截断全变了，布局缓存必须失效
     this.invalidateLayout();
@@ -1248,11 +1253,12 @@ export struct LrcView {
   }
 
   /**
-   * 可见性翻转（pageActive @Watch）。
+   * 可见性翻转（pageActive @SyncMonitor）。
    * 激活：单次瞬时对齐 + 排换行唤醒（Swiper settle 后落位，一次 ~5-20ms）。
    * 失活：停唤醒、退浏览态、冻结在途补间 —— 滑切动画期间零绘制零定时器。
    */
-  onActiveChanged(): void {
+  @SyncMonitor('pageActive')
+  onActiveChanged(m: IMonitor): void {
     if (this.pageActive) {
       this.alignImmediately();
       this.scheduleWake();
@@ -1275,7 +1281,8 @@ export struct LrcView {
    * 只把 tick 当锚点用：记下「值 + 到达时刻」，然后用外推值判行。
    * 换行是否发生由外推决定，所以歌词不必等这 500ms。
    */
-  onTimeUpdated(): void {
+  @SyncMonitor('lyricMilliSecondsTime')
+  onTimeUpdated(m: IMonitor): void {
     const tickMs: number = this.lyricMilliSecondsTime;
     if (tickMs !== this.lastTickMs) {
       this.lastTickMs = tickMs;

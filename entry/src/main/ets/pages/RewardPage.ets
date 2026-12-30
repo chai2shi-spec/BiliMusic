@@ -10,7 +10,6 @@
  * 二维码水平 + 垂直居中（居中区上缘让开标题栏、下缘让开底部手势区）。
  */
 
-import { STORE_SAFE_BOTTOM, STORE_SAFE_TOP } from '../common/Constants';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { NAV_TRANSITION_MS } from '../common/constants/InteractionConstants';
@@ -19,24 +18,37 @@ import { HdsTitleBarStyle } from '../utils/HdsTitleBarStyle';
 import { NavTitleRow } from '../components/NavTitleRow';
 import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { BarNarrowShell } from '../components/BarNarrowShell';
+import { LayoutState } from '../common/state/LayoutState';
 
 /** 打赏二维码显示宽度（vp）：主流 360vp 屏宽下两侧各余 40vp；高度按原图宽高比自适应 */
 const REWARD_IMG_WIDTH: number = 280;
 
-@Component
+@ComponentV2
 export struct RewardPage {
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
   /** 状态栏高度（vp）：垂直居中区上缘让开标题栏（safeTop + 56） */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：居中区下缘让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
 
   /**
    * 子页转场的横移量（相对页面自身宽度）：常驻 '0%'，
    * 转场代理里按 push/pop 方向临时改写（见 navTransitionDelegate）。
    */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   /**
    * 子页转场（customTransition 代理）：从右滑入 slow(400ms) EaseOut。
@@ -91,7 +103,15 @@ export struct RewardPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
         Column() {
           // 打赏二维码（页面核心内容）：只设宽度（280vp）、高度按原图宽高比
@@ -118,14 +138,20 @@ export struct RewardPage {
         .alignItems(HorizontalAlign.Center)
         // 垂直居中区上缘让开标题栏（safeTop + 56）、下缘让开底部手势区，
         // 二维码恰落在可视区正中。
-        .padding({ top: this.safeTop + NAV_TITLE_BAR_HEIGHT, bottom: this.safeBottom })
+        .padding({ top: this.embedded ? 16 : this.safeTop + NAV_TITLE_BAR_HEIGHT, bottom: this.safeBottom })
         // 大屏适配：内容列收窄居中（折叠屏展开 600vp / 平板 720vp），
         // 根 Stack 默认居中对齐，直接给 Column 挂上限即可。
-        .constraintSize({ maxWidth: BreakpointConstants.contentMaxWidth(this.currentBreakpoint) })
+        .constraintSize({ maxWidth: this.embedded ? 10000 : BreakpointConstants.contentMaxWidth(this.currentBreakpoint) })
       }
       .width('100%')
       .height('100%')
       .backgroundColor($r('app.color.bg_page'))
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏：材质 / 温控统一由 HdsTitleBarStyle 决策
     //（设备不支持 IMMERSIVE 时自动走玻璃色兜底档，见该文件注释）。

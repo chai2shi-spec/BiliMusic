@@ -35,6 +35,8 @@ import {
   matchSongForPlayback
 } from '../service/PlaylistImporter';
 import { NeteasePlayChain } from '../service/NeteasePlayChain';
+import { shuffledCopy } from '../utils/TrackShuffle';
+import { RepeatMode } from '../model/MusicModels';
 import { NeteasePlaylistRouteParam, NavRouteParamReader } from '../service/NavRouteParams';
 import { NavStackHolder } from '../service/NavStackHolder';
 import { MusicPlayer } from '../player/MusicPlayer';
@@ -52,13 +54,10 @@ import { HdsNavDestination, BottomBuilderShowType } from '@kit.UIDesignKit';
 import { HdsTitleBarStyle } from '../utils/HdsTitleBarStyle';
 import { HeaderIconButton } from '../components/HeaderIconButton';
 import { SearchBox } from '../components/SearchBox';
-import {
-  CONTENT_END_OFFSET,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_ON
-} from '../common/Constants';
+import { CONTENT_END_OFFSET } from '../common/Constants';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { PlayerState } from '../common/state/PlayerState';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import {
   NAV_TRANSITION_MS,
@@ -99,26 +98,39 @@ function filterSongsByKeyword(songs: ExternalSong[], keyword: string): ExternalS
   return out;
 }
 
-@Component
+@ComponentV2
 export struct NeteasePlaylistPage {
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  playerState: PlayerState = PlayerState.instance();
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed get themeOn(): string {
+    return this.theme.themeOn;
+  }
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
 
   /** 目标歌单 id（路由参数带入，aboutToAppear 取参一次；空 = 失败态） */
   private playlistId: string = '';
   /** 首帧兜底：条目带来的歌单名 / 封面（详情拉到后被真值覆盖） */
-  @State fallbackName: string = '';
-  @State fallbackCover: string = '';
+  @Local fallbackName: string = '';
+  @Local fallbackCover: string = '';
   /** 详情加载中（首屏骨架）/ 失败（空态 + 重试） */
-  @State loading: boolean = false;
-  @State loadFailed: boolean = false;
+  @Local loading: boolean = false;
+  @Local loadFailed: boolean = false;
   /** 歌单详情（拉到后常驻，导入 / 点播 / 连播共用） */
-  @State external: ExternalPlaylist | null = null;
+  @Local external: ExternalPlaylist | null = null;
   /** 正在匹配播放的行下标（-1 = 空闲；单飞互斥，防 B 站搜索风控） */
-  @State matchingIndex: number = -1;
+  @Local matchingIndex: number = -1;
 
   /**
    * 头部区实测高（vp，bottomBuilder 内层根节点 onAreaChange 回写）。
@@ -126,15 +138,15 @@ export struct NeteasePlaylistPage {
    * （PlaylistDetail 同款 —— barTotalHeight() 恒 > 0 不能当门控，实测前
    * 挂载会固化错误让位量，首条目被头部区压住）。
    */
-  @State headerAreaHeight: number = 0;
+  @Local headerAreaHeight: number = 0;
 
   // ===== 歌单内搜索（L2，纯本地过滤） =====
   /** 搜索态：点 🔍 进入（操作行原位切换为独占输入行），取消 / 返回键退出 */
-  @State searchMode: boolean = false;
+  @Local searchMode: boolean = false;
   /** 搜索框文本：输入即本地过滤（200ms 防抖，见 onKeywordChanged） */
-  @State searchKeyword: string = '';
+  @Local searchKeyword: string = '';
   /** 本地过滤匹配数组；空数组 = 无关键词或 0 命中，靠 searchKeyword 区分 */
-  @State filteredSongs: ExternalSong[] = [];
+  @Local filteredSongs: ExternalSong[] = [];
   /**
    * 搜索过滤防抖定时器 id：大歌单千级条目每键同步全量过滤有卡顿风险；
    * aboutToDisappear 清理，防回调打进已销毁实例。
@@ -142,7 +154,14 @@ export struct NeteasePlaylistPage {
   private filterDebounceTimer: number = -1;
 
   /** 「播放全部」首曲匹配进行中（CTA 图标位转 LoadingProgress，防连点） */
-  @State playAllPending: boolean = false;
+  @Local playAllPending: boolean = false;
+  /**
+   * 随机模式开关：单向订阅内核 shuffle（由 setRepeatMode 写入）。
+   * 点开关须经内核 API（@Computed 只读不写回），播放页改模式本开关也同步。
+   */
+  @Computed get shuffleMode(): boolean {
+    return this.playerState.shuffle;
+  }
 
   /**
    * ⋯ 菜单开关（bindMenu isShow 态驱动，API 11 重载）：点击 ⋯ 置 true，
@@ -150,7 +169,7 @@ export struct NeteasePlaylistPage {
    * 双向绑定，手动复位是最稳写法；不复位会导致第二次点击 true→true 无变化、
    * 菜单再也弹不出）。
    */
-  @State moreMenuOpen: boolean = false;
+  @Local moreMenuOpen: boolean = false;
 
   /** 歌曲列表数据源（千首级歌单，LazyForEach 只建可视区节点） */
   private songSource: ArrayDataSource<ExternalSong> = new ArrayDataSource<ExternalSong>([]);
@@ -158,7 +177,7 @@ export struct NeteasePlaylistPage {
   private topBlurUpdater: TopBlurProgressUpdater = new TopBlurProgressUpdater();
   private buttonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
   /** 子页转场横移量：常驻 '0%'，转场代理按 push/pop 临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   /** HDS 标题栏整体让位量（vp）= safeTop + 标题行 56 + 头部区实测高 */
   private barTotalHeight(): number {
@@ -357,7 +376,11 @@ export struct NeteasePlaylistPage {
       return;
     }
     this.playAllPending = true;
-    NeteasePlayChain.getInstance().start(ext.songs)
+    // 先设内核模式（写 STORE_REPEAT_MODE / STORE_SHUFFLE → 播放页模式图标联动）。
+    MusicPlayer.getInstance().setRepeatMode(this.shuffleMode ? RepeatMode.SHUFFLE : RepeatMode.NONE);
+    // 随机模式只洗「本次铺队」的副本，不改歌单原顺序；惰性连播链按传入顺序匹配起播。
+    const songs: ExternalSong[] = this.shuffleMode ? shuffledCopy(ext.songs) : ext.songs;
+    NeteasePlayChain.getInstance().start(songs)
       .then((): void => {
         this.playAllPending = false;
       })
@@ -472,7 +495,9 @@ export struct NeteasePlaylistPage {
         // ── 常态行（L1）：播放全部主 CTA + 🔍 + ⋯ ──
         if (!this.searchMode) {
           Row({ space: 8 }) {
-            // 主 CTA：有曲目才显示；layoutWeight(1) 吃掉全部剩余宽度
+            // 主 CTA：有曲目才显示；layoutWeight(1) 吃掉全部剩余宽度。
+            // 与右侧 shuffle 小按钮共用一个位置：小按钮切模式，本按钮文案/图标
+            // 随之变（播放全部 ↔ 随机播放），点击按当前模式铺队列。
             if (this.songCount() > 0) {
               Button() {
                 Row({ space: 6 }) {
@@ -482,11 +507,12 @@ export struct NeteasePlaylistPage {
                       .height(15)
                       .color(this.themeOn)
                   } else {
-                    SymbolGlyph($r('sys.symbol.play_fill'))
+                    SymbolGlyph(this.shuffleMode
+                      ? $r('sys.symbol.shuffle') : $r('sys.symbol.play_fill'))
                       .fontSize(15)
                       .fontColor([this.themeOn])
                   }
-                  Text('播放全部')
+                  Text(this.shuffleMode ? '随机播放' : '播放全部')
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.themeOn)
@@ -499,6 +525,18 @@ export struct NeteasePlaylistPage {
               .layoutWeight(1)
               .onClick((): void => {
                 this.startPlayAll();
+              })
+              // 随机播放模式开关（小按钮）：active=已开启 → 主题色实底高亮
+              HeaderIconButton({
+                icon: $r('sys.symbol.shuffle'),
+                accessibilityLabel: '切换随机播放模式',
+                active: this.shuffleMode,
+                onClickAction: (): void => {
+                  // @StorageProp 单向不写回：经内核 setRepeatMode 切模式，
+                  // 同步刷新本开关 + 播放页图标。
+                  MusicPlayer.getInstance().setRepeatMode(
+                    this.shuffleMode ? RepeatMode.NONE : RepeatMode.SHUFFLE);
+                }
               })
             }
             // 🔍 搜索入口（L2 的门）：没有歌曲就没有可搜内容，不显示

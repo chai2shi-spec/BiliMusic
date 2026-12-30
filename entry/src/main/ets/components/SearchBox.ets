@@ -16,27 +16,31 @@
  *    否则 × 清除（clearVisible 由宿主页按自家状态计算）。
  */
 
-import { STORE_THEME_PRIMARY } from '../common/Constants';
 import { ACTION_ROW_H } from '../common/constants/InteractionConstants';
+import { ThemeState } from '../common/state/ThemeState';
 
-@Component
+@ComponentV2
 export struct SearchBox {
-  /** 显示文本：宿主页 @State 为唯一数据源，@Prop 单向回流驱动 TextInput */
-  @Prop keyword: string = '';
+  theme: ThemeState = ThemeState.instance();
+  /** 显示文本：宿主页 @Local 为唯一数据源，@Param 单向回流驱动 TextInput */
+  @Param keyword: string = '';
   /** × 清除按钮可见条件：宿主页按自家状态计算（词非空 / 远程态非空） */
-  @Prop clearVisible: boolean = false;
+  @Param clearVisible: boolean = false;
   /** 远程搜索在途：右侧 × 换成加载指示（仅远程搜索页 —— UP 主页传） */
-  @Prop searching: boolean = false;
+  @Param searching: boolean = false;
   /** 占位文案：页面级常量，一次性初始化 */
-  placeholder: string = '';
+  @Param placeholder: string = '';
   /** 输入变化：宿主页先更新自家 searchKeyword 再调自家 onKeywordChanged */
-  onKeywordChange: (v: string) => void = (): void => {};
+  @Param onKeywordChange: (v: string) => void = (): void => {};
   /** 键盘「搜索」键（enterKeyType Search）：远程搜索页触发远程搜索；本地页不接，默认空实现 */
-  onSubmit: () => void = (): void => {};
+  @Param onSubmit: () => void = (): void => {};
   /** 框内 × 点击：宿主页清关键词 / 退远程态 / 取消在途防抖 */
-  onClear: () => void = (): void => {};
+  @Param onClear: () => void = (): void => {};
   /** 主题色运行时值：聚焦描边色跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
 
   build() {
     Stack({ alignContent: Alignment.End }) {

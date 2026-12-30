@@ -21,11 +21,7 @@
  */
 
 import {
-  CONTENT_END_OFFSET,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_WINDOW_HEIGHT_VP
+  CONTENT_END_OFFSET
 } from '../common/Constants';
 import { dialogBodyMaxHeightVp } from '../common/utils/DeviceForm';
 import { SelectDialog, CustomContentDialog } from '@kit.ArkUI';
@@ -60,43 +56,67 @@ import { MaterialCompat } from '../utils/MaterialCompat';
 import { getFeedFilterConfig, updateFeedFilterConfig } from '../service/HomeFeedFilterStore';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
 
-@Component
+@ComponentV2
 export struct HomeFeedFilterPage {
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 当前横竖屏（Index 常驻注册写入）：内容列 840 口径取值用 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /** 主题色（开关选中色 / chips 选中底色） */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /**
    * 窗口高（vp，Index 常驻回写）：编辑器面板滚动区的高度上限在矮窗口
    * （Pura X 折叠外屏 326×326 等）按窗口高 90% 收口防截断，
    * 见 dialogBodyMaxHeightVp。
    */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
+  @Computed
+  get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
   /**
    * 本页编辑的配置副本：进页时从 store 取深拷贝，每次修改后整体重赋值
-   * （接口对象嵌套属性变更不触发 V1 刷新，拷贝重赋值是可靠口径）再提交，
-   * store 落盘 + bump rev → 推荐页 @Watch 重滤。
+   * （接口对象嵌套属性变更不触发 V2 刷新，拷贝重赋值是可靠口径）再提交，
+   * store 落盘 + bump rev → 推荐页重滤。
    */
-  @State cfg: FeedFilterConfig = getFeedFilterConfig();
+  @Local cfg: FeedFilterConfig = getFeedFilterConfig();
   /** 名单 / 关键词 / 分区 / 方案编辑器共用一个半屏面板：editorMode 分流内容 */
-  @State showEditorSheet: boolean = false;
+  @Local showEditorSheet: boolean = false;
   /** '' = 关；blockUps/allowUps/blockTitle/allowTitle/blockCats/allowCats/scheme */
   private editorMode: string = '';
   /** 编辑器输入暂存（UP 名单 / 关键词 / 分区共用一个输入位） */
-  @State editorInput: string = '';
+  @Local editorInput: string = '';
   /** 字符串型名单快照（关键词 / 分区） */
-  @State editorStrings: string[] = [];
+  @Local editorStrings: string[] = [];
   /** UP 名单快照 */
-  @State editorUps: FeedUpEntry[] = [];
+  @Local editorUps: FeedUpEntry[] = [];
   /** 方案编辑器当前方案（副本，每次改动整体重赋值） */
-  @State editingScheme: FeedFilterScheme | null = null;
+  @Local editingScheme: FeedFilterScheme | null = null;
   /** 数值阈值弹窗输入暂存 */
-  @State numberInput: string = '';
+  @Local numberInput: string = '';
   /** 数值阈值弹窗目标字段（viewMin/likeRateMin/durationMinSec/durationMaxSec/pubdateWithinDays） */
   private numberField: string = '';
   // 本页所有弹窗 controller 每次打开重建（CustomDialog 参数不支持动态刷新）。
@@ -107,7 +127,7 @@ export struct HomeFeedFilterPage {
   private presetDialog: CustomDialogController | null = null;
   private activeSchemeDialog: CustomDialogController | null = null;
   private schemeCreateDialog: CustomDialogController | null = null;
-  @State schemeNameInput: string = '';
+  @Local schemeNameInput: string = '';
   /** 滚动控制器：bindToScrollable 绑给 HDS 标题栏，滚动模糊效果依赖此绑定 */
   private pageScroller: Scroller = new Scroller();
 
@@ -120,7 +140,7 @@ export struct HomeFeedFilterPage {
   }
 
   /** 子页转场的横移量（相对页面自身宽度）：转场代理里按 push/pop 方向临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，挂载时 initializeModifier 补上）
@@ -619,7 +639,7 @@ export struct HomeFeedFilterPage {
     }
   }
 
-  /** 方案编辑器改动落库：整体重赋值 @State 副本 → 替换 cfg 内同名方案 → 提交 */
+  /** 方案编辑器改动落库：整体重赋值 @Local 副本 → 替换 cfg 内同名方案 → 提交 */
   private updateEditingScheme(mut: (s: FeedFilterScheme) => void): void {
     const cur: FeedFilterScheme | null = this.editingScheme;
     if (cur === null) {
@@ -1174,13 +1194,23 @@ export struct HomeFeedFilterPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
       List({ scroller: this.pageScroller }) {
-        ListItem() {
-          Row()
-            .width('100%')
-            .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+        if (!this.embedded) {
+          ListItem() {
+            Row()
+              .width('100%')
+              .height(this.safeTop + NAV_TITLE_BAR_HEIGHT)
+          }
         }
 
         ListItem() {
@@ -1522,7 +1552,7 @@ export struct HomeFeedFilterPage {
       .edgeEffect(EdgeEffect.Spring)
       .cachedCount(10)
       .contentEndOffset(CONTENT_END_OFFSET + this.safeBottom)
-      .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+      .constraintSize({ maxWidth: this.embedded ? 10000 : TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
       // 自绘渐变模糊层驱动：逐帧更新 + 停止校准终态（渐变软边由 overlay 承担）
       .onDidScroll((xOffset: number, yOffset: number): void => {
         this.syncTopBlurProgress();
@@ -1532,11 +1562,21 @@ export struct HomeFeedFilterPage {
       })
 
       // 顶栏渐变模糊层：盖 List 内容之上（z 序低于 HDS titleBar），进度命令式驱动
-      TopGradientBlurOverlay({
-        barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
-        updater: this.topBlurUpdater
-      })
+      if (!this.embedded) {
+        TopGradientBlurOverlay({
+          barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,
+          updater: this.topBlurUpdater
+        })
       }
+      }
+      .width('100%')
+      .height('100%')
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏：材质 / 滚动模糊 / 温控统一由 HdsTitleBarStyle 决策
     //（HDS 内置滚动效果关闭：渐变模糊由自绘 TopGradientBlurOverlay 承担，防双重模糊）
@@ -1556,7 +1596,7 @@ export struct HomeFeedFilterPage {
     })
     .onBackPressed((): boolean => handleSubPageBackPress())
     .ignoreLayoutSafeArea([LayoutSafeAreaType.SYSTEM], [LayoutSafeAreaEdge.TOP, LayoutSafeAreaEdge.BOTTOM])
-    .bindSheet($$this.showEditorSheet, this.EditorSheetBody(), {
+      .bindSheet(this.showEditorSheet!!, this.EditorSheetBody(), {
       // 自适应高度：面板只占内容高度（名单为空/很短时不再留大片空白），
       // 内容超出由内部 Scroll 的 maxHeight 上限兜住
       // preferType：大窗（≥840vp）默认跟手样式收不回，锁底部样式（手机默认本就底部）

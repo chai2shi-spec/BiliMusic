@@ -17,11 +17,26 @@
  */
 
 import { NeteasePlaylistSummary } from '../api/NeteaseApi';
-import { toThumbUrl } from '../utils/TextUtil';
+import { toThumbUrl, toDynThumbUrl } from '../utils/TextUtil';
 import { CoverImage } from './CoverImage';
 import { NavStackHolder } from '../service/NavStackHolder';
 import { NeteasePlaylistRouteParam } from '../service/NavRouteParams';
 import { PRESS_SCALE, PRESS_ANIM_MS } from '../common/constants/InteractionConstants';
+import {
+  ITEM_WIDE_CARD_RADIUS,
+  ITEM_WIDE_COVER_W,
+  ITEM_WIDE_COVER_H,
+  ITEM_WIDE_COVER_REQ_W,
+  ITEM_WIDE_COVER_REQ_H,
+  ITEM_WIDE_CARD_PAD_H,
+  ITEM_WIDE_CARD_EDGE,
+  ITEM_WIDE_CARD_GAP,
+  ITEM_WIDE_CARD_BORDER_WIDTH,
+  ITEM_WIDE_CARD_SHADOW_RADIUS,
+  ITEM_WIDE_CARD_SHADOW_OFFSET_Y,
+  ITEM_WIDE_INFO_LEFT,
+  ITEM_WIDE_CARD_MIN_H
+} from '../common/constants/ItemWideCardTokens';
 
 /** 大封面卡按压缩放：比行内 0.9 收敛（大卡面缩 0.9 视觉过猛，TrackCard 同款） */
 const CARD_PRESS_SCALE: number = 0.96;
@@ -48,24 +63,36 @@ function openPlaylistPreview(p: NeteasePlaylistSummary): void {
     new NeteasePlaylistRouteParam(p.id, p.name, p.coverUrl));
 }
 
+/** @Param 缺省兜底（@Param 需本地初始化；调用方总会传 summary 覆盖） */
+function emptySummary(): NeteasePlaylistSummary {
+  return {
+    id: '',
+    name: '',
+    coverUrl: '',
+    trackCount: 0,
+    playCount: 0,
+    creatorName: ''
+  };
+}
+
 /**
  * 长条模式行（TrackItem 同款版式）：
  * 封面 64（高度预算 = 名字两行 lineHeight(21)×2 + 间距 4 + 副行 lineHeight(17)
  * = 63 ≤ 64，短名单行时行高不变），名字双行省略，副行「N播放 · N首」。
  */
-@Reusable
-@Component
+@ReusableV2
+@ComponentV2
 export struct NeteasePlaylistRow {
-  @Prop summary: NeteasePlaylistSummary;
+  @Param summary: NeteasePlaylistSummary = emptySummary();
   /** 按压缩放（独立动画状态，本行独占，TrackItem 同款） */
-  @State pressScale: number = 1;
+  @Local pressScale: number = 1;
 
   /**
-   * 复用兜底（@Reusable）：按压中途被回收进复用池的节点 pressScale 停在
-   * 0.9（Touch Up 未到点），不复位会渲染成缩小行；外部数据全走 @Prop，
+   * 复用兜底（@ReusableV2）：按压中途被回收进复用池的节点 pressScale 停在
+   * 0.9（Touch Up 未到点），不复位会渲染成缩小行；外部数据全走 @Param，
    * 复用时框架重赋值即刷新，无需额外处理。
    */
-  aboutToReuse(params: Record<string, Object>): void {
+  aboutToReuse(): void {
     this.pressScale = 1;
   }
 
@@ -107,6 +134,7 @@ export struct NeteasePlaylistRow {
     // .scale() + 紧跟 .animation() 且位于链尾，只接管按压缩放。
     .scale({ x: this.pressScale, y: this.pressScale })
     .animation({ duration: PRESS_ANIM_MS, curve: Curve.EaseOut })
+    .hoverEffect(HoverEffect.Highlight)
     // onTouch 只回写缩放状态、不消费事件：onClick 照常在抬起时触发
     .onTouch((event: TouchEvent): void => {
       if (event.type === TouchType.Down) {
@@ -122,21 +150,111 @@ export struct NeteasePlaylistRow {
 }
 
 /**
+ * 16:9 长条卡片模式（外观设置「条目展示」= 16:9长条，TrackItem.wideBody 同构）：
+ * 左侧 188×106 全出血 16:9 封面（圆角由卡根 clip 裁出，imgRadius 0），右侧
+ * 歌单名两行 + 副行「N播放 · N首」。卡片 bg_card 底 + 1vp 边框 + 12 圆角 +
+ * 轻阴影；外壳 padding 提供 12 页边距与 4 行距（inlineCard 时左右归零，由
+ * 双列/多列父 Row 提供页边距）。
+ */
+@ReusableV2
+@ComponentV2
+export struct NeteasePlaylistWideCard {
+  @Param summary: NeteasePlaylistSummary = emptySummary();
+  /** 双列/多列槽位内联：true 时左右页边距归零，由所在行统一提供 */
+  @Param inlineCard: boolean = false;
+  @Local pressScale: number = 1;
+
+  aboutToReuse(): void {
+    this.pressScale = 1;
+  }
+
+  build() {
+    Column() {
+      Row() {
+        Stack() {
+          CoverImage({
+            url: toDynThumbUrl(this.summary.coverUrl, ITEM_WIDE_COVER_REQ_W, ITEM_WIDE_COVER_REQ_H),
+            imgRadius: 0,
+            fillParent: true,
+            altText: this.summary.name
+          })
+        }
+        .width(ITEM_WIDE_COVER_W)
+        .height(ITEM_WIDE_COVER_H)
+
+        Column() {
+          Text(this.summary.name)
+            .fontSize(14)
+            .fontColor($r('app.color.text_primary'))
+            .maxLines(2)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+            .lineHeight(18)
+            .width('100%')
+          Text(subtitleOf(this.summary))
+            .fontSize(13)
+            .fontColor($r('app.color.text_secondary'))
+            .maxLines(2)
+            .lineHeight(17)
+            .width('100%')
+            .margin({ top: 4 })
+        }
+        .layoutWeight(1)
+        .alignItems(HorizontalAlign.Start)
+        .margin({ left: ITEM_WIDE_INFO_LEFT })
+      }
+      .width('100%')
+      .constraintSize({ minHeight: ITEM_WIDE_CARD_MIN_H })
+      .padding({ left: 0, right: ITEM_WIDE_CARD_PAD_H, top: 0, bottom: 0 })
+      .backgroundColor($r('app.color.bg_card'))
+      .borderRadius(ITEM_WIDE_CARD_RADIUS)
+      .clip(true)
+      .border({ width: ITEM_WIDE_CARD_BORDER_WIDTH, color: $r('app.color.bg_divider') })
+      .shadow({
+        radius: ITEM_WIDE_CARD_SHADOW_RADIUS,
+        color: $r('app.color.shadow_color'),
+        offsetX: 0,
+        offsetY: ITEM_WIDE_CARD_SHADOW_OFFSET_Y
+      })
+      .scale({ x: this.pressScale, y: this.pressScale })
+      .animation({ duration: PRESS_ANIM_MS, curve: Curve.EaseOut })
+      .hoverEffect(HoverEffect.Highlight)
+      .onTouch((event: TouchEvent): void => {
+        if (event.type === TouchType.Down) {
+          this.pressScale = PRESS_SCALE;
+        } else if (event.type === TouchType.Up || event.type === TouchType.Cancel) {
+          this.pressScale = 1;
+        }
+      })
+      .onClick((): void => {
+        openPlaylistPreview(this.summary);
+      })
+    }
+    .width('100%')
+    .padding({
+      left: this.inlineCard ? 0 : ITEM_WIDE_CARD_EDGE,
+      right: this.inlineCard ? 0 : ITEM_WIDE_CARD_EDGE,
+      top: ITEM_WIDE_CARD_GAP / 2,
+      bottom: ITEM_WIDE_CARD_GAP / 2
+    })
+  }
+}
+
+/**
  * 大封面模式卡（TrackCard 同款版式）：整卡宽方形封面（Stack aspectRatio 1，
  * radius 10）+ 两行名区（外层定高 34 锁两行、内层锁 lineHeight）+ 副题。
  */
-@Reusable
-@Component
+@ReusableV2
+@ComponentV2
 export struct NeteasePlaylistCard {
-  @Prop summary: NeteasePlaylistSummary;
+  @Param summary: NeteasePlaylistSummary = emptySummary();
   /** 按压缩放（TrackCard 同款收敛档 0.96） */
-  @State pressScale: number = 1;
+  @Local pressScale: number = 1;
 
   /**
-   * 复用兜底（@Reusable，NeteasePlaylistRow 同款）：按压中途回收的节点
+   * 复用兜底（@ReusableV2，NeteasePlaylistRow 同款）：按压中途回收的节点
    * pressScale 停在 0.96，不复位会渲染成缩小卡。
    */
-  aboutToReuse(params: Record<string, Object>): void {
+  aboutToReuse(): void {
     this.pressScale = 1;
   }
 
@@ -183,6 +301,7 @@ export struct NeteasePlaylistCard {
     // 按压反馈＝纯缩放形变（0.96 / 150ms EaseOut，TrackCard 同款）
     .scale({ x: this.pressScale, y: this.pressScale })
     .animation({ duration: PRESS_ANIM_MS, curve: Curve.EaseOut })
+    .hoverEffect(HoverEffect.Highlight)
     .onTouch((event: TouchEvent): void => {
       if (event.type === TouchType.Down) {
         this.pressScale = CARD_PRESS_SCALE;

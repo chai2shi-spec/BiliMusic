@@ -7,7 +7,7 @@
  *     「更多功能」折叠（收藏同步 / 观看历史 / 我的关注 / 收听直播）；
  *   C「常用设置」：播放 / 下载 / 外观 / 首页筛选，行尾回显当前值；
  *   D「数据工具」：歌单备份 / 应用图标 / 报错记录，行尾回显当前值；
- *   E「关于帮助」：5 行常驻卡片（用户 2026-11-09 23:35 定稿：不做折叠）。
+ *   E「关于帮助」：6 行常驻卡片（用户 2026-11-09 23:35 定稿：不做折叠）。
  *
  * ⚠️ 两个「同步」是不同功能、不同路由，别合并（design/设置页-重新设计-方案.md §0.1）：
  *   · 云端同步 → 'HuaweiCloudSync' → CloudSyncPage（华为云空间，与登录无关）
@@ -30,16 +30,7 @@ import { bundleManager, common } from '@kit.AbilityKit';
 import { BusinessError } from '@ohos.base';
 import {
   CONTENT_END_OFFSET,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_LOGIN_REV,
-  STORE_ACTIVE_TAB,
-  STORE_SUB_PAGE_ACTIVE,
   STORE_SETTINGS_SUBTITLE,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_DEEP,
-  STORE_THEME_SURFACE,
-  STORE_THEME_ON,
   STORE_ASR_ENGINE_ID
 } from '../common/Constants';
 import { AppSettings, ThemeMode } from '../model/MusicModels';
@@ -55,15 +46,37 @@ import { NavStackHolder } from '../service/NavStackHolder';
 import { LoginRouteParam } from '../service/NavRouteParams';
 import { TabScrollerHolder } from '../service/TabScrollerHolder';
 import { showAppToast } from '../components/AppToast';
-import { showConfirm } from '../components/AppAlertDialog';
+import { showAppAlertDialog, showAppInfoDialog, showConfirm } from '../components/AppAlertDialog';
 import { copyText } from '../utils/ClipboardUtil';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { TwoColumnLayout } from '../common/utils/TwoColumnList';
+import { IS_PC_DEVICE, IS_TABLET_DEVICE } from '../common/utils/DevicePlatform';
+import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+// 宽屏两栏（平板/阔折叠内屏横屏 + PC）右栏就地展开的二级页（embedded = true）
+import { PlaybackSettingsPage } from './PlaybackSettingsPage';
+import { DownloadSettingsPage } from './DownloadSettingsPage';
+import { AppearanceSettingsPage } from './AppearanceSettingsPage';
+import { HomeFeedFilterPage } from './HomeFeedFilterPage';
+import { PlaylistBackupPage } from './PlaylistBackupPage';
+import { AppIconSettingsPage } from './AppIconSettingsPage';
+import { PlaybackLogPage } from './PlaybackLogPage';
+import { AsrModelPage } from './AsrModelPage';
+import { CloudSyncPage } from './CloudSyncPage';
+import { FavSyncPage } from './FavSyncPage';
+import { WatchHistoryPage } from './WatchHistoryPage';
+import { FollowsPage } from './FollowsPage';
+import { LivePage } from './LivePage';
+import { RewardPage } from './RewardPage';
+import { AboutPage } from './AboutPage';
 import { NAV_TITLE_BAR_HEIGHT } from '../utils/NavTitleStyle';
 import { InsetCard, CardDivider, SectionHeader } from '../components/InsetCardGroup';
 import { showFullChangelog } from '../components/WhatsNewDialog';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { manualCheckUpdate } from '../service/AppUpdater';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { SignalsState } from '../common/state/SignalsState';
+import { MainUiState } from '../common/state/MainUiState';
 
 /** 入口行图标容器边长与圆角（vp）：圆角 8 = 规范 sm 档 */
 const ENTRY_ICON_SIZE: number = 28;
@@ -75,6 +88,8 @@ const ENTRY_ACTION_DIALOG: number = 1;
 const ENTRY_ACTION_LINK: number = 2;
 const ENTRY_ACTION_COPY: number = 3;
 const ENTRY_ACTION_FOLD_ACCOUNT: number = 4;
+/** 检查更新：点按发起 GitHub Releases 手动检查（行尾回显版本号 / 正在检查…） */
+const ENTRY_ACTION_CHECK: number = 5;
 
 /**
  * 会籍徽标渐变色对（B 站风格、不随主题）：会籍是身份标识而非 UI 主题色，
@@ -85,12 +100,13 @@ const VIP_BADGE_PINK_TO: string = '#FF9EB8';
 const VIP_BADGE_GOLD_FROM: string = '#F7C862';
 const VIP_BADGE_GOLD_TO: string = '#E29B2D';
 
-/** 反馈 Q 群号：入口行点按即复制到剪贴板 */
+/** 反馈 Q 群号（两个群）：入口行点按弹选择框，复制所选群号 */
 const FEEDBACK_QQ_GROUP: string = '1129926978';
+const FEEDBACK_QQ_GROUP_2: string = '1129932872';
 
 /** PiLink 邀测链接（应用市场邀测页）：确认后经 openLink 跳转，不推二级页 */
 const PILINK_INVITE_URL: string =
-  'https://appgallery.huawei.com/link/invite-test-wap?taskId=373050494dc80164b4a906ef1cd1544c&invitationCode=XMFbRSukNQ';
+  'https://appgallery.huawei.com/link/invite-test-wap?taskId=4dd2740007b86a1f86b622a10eb45477&invitationCode=8yxuteOmvA6';
 
 function themeModeLabel(mode: ThemeMode): string {
   if (mode === ThemeMode.DARK) {
@@ -144,53 +160,214 @@ function relativeTime(ts: number): string {
   return `${Math.floor(delta / (24 * 60 * 60 * 1000))} 天前`;
 }
 
-@Component
+/** 宽屏两栏总宽上限 / 左栏宽度 / 分栏最小窗口宽（vp） */
+const SETTINGS_TWOCOL_MAX_VP: number = 1280;
+const SETTINGS_LEFT_PANE_W: number = 280;
+const SETTINGS_LEFT_PANE_WIDE: number = 320;
+const SETTINGS_TWO_PANE_MIN_VP: number = 600;
+
+/** 右栏可承载的设置页元信息（左栏选中态 / 右栏页头共用同一份） */
+class SettingsPaneMeta {
+  id: string;
+  title: string;
+  desc: string;
+  glyph: Resource;
+
+  constructor(id: string, title: string, desc: string, glyph: Resource) {
+    this.id = id;
+    this.title = title;
+    this.desc = desc;
+    this.glyph = glyph;
+  }
+}
+
+const SETTINGS_PANES: SettingsPaneMeta[] = [
+  new SettingsPaneMeta('playback', '播放设置', '播放行为、音质与播放页入口', $r('sys.symbol.play_fill')),
+  new SettingsPaneMeta('download', '下载与存储', '下载音质、目录与缓存管理', $r('sys.symbol.arrow_down_to_line')),
+  new SettingsPaneMeta('appearance', '外观设置', '主题、主题色与条目样式', $r('sys.symbol.paintpalette_fill')),
+  new SettingsPaneMeta('filter', '首页筛选', '推荐流的内容过滤规则', $r('sys.symbol.funnel')),
+  new SettingsPaneMeta('playlists', '歌单导入', '本地备份、剪贴板与云同步', $r('sys.symbol.doc_filled_on_doc')),
+  new SettingsPaneMeta('appicon', '应用图标', '桌面图标样式切换，立即生效', $r('sys.symbol.waveform')),
+  new SettingsPaneMeta('logs', '报错记录', '使用过程中的错误日志与导出', $r('sys.symbol.doc_text_fill')),
+  new SettingsPaneMeta('asr', '转写模型', '端侧转写模型下载与占用', $r('sys.symbol.waveform')),
+  new SettingsPaneMeta('cloud', '云端同步', '华为云空间自动备份', $r('sys.symbol.icloud')),
+  new SettingsPaneMeta('favsync', '收藏同步', '收藏夹镜像到本地歌单', $r('sys.symbol.arrow_clockwise')),
+  new SettingsPaneMeta('history', '观看历史', '观看记录与稍后再看', $r('sys.symbol.clock_fill')),
+  new SettingsPaneMeta('follows', '我的关注', '关注的 UP 主投稿动态', $r('sys.symbol.person_2_fill')),
+  new SettingsPaneMeta('live', '收听直播', '关注主播开播与房间收听', $r('sys.symbol.dot_radiowaves_left_and_right')),
+  new SettingsPaneMeta('reward', '打赏作者', '扫码支持作者继续开发', $r('sys.symbol.heart_fill')),
+  new SettingsPaneMeta('about', '关于项目', '版本信息、来源与功能说明', $r('sys.symbol.info_circle_fill'))
+];
+
+function settingsPaneMetaOf(id: string): SettingsPaneMeta {
+  for (let i: number = 0; i < SETTINGS_PANES.length; i++) {
+    if (SETTINGS_PANES[i].id === id) {
+      return SETTINGS_PANES[i];
+    }
+  }
+  return SETTINGS_PANES[0];
+}
+
+@ComponentV2
 export struct SettingsPage {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  signals: SignalsState = SignalsState.instance();
+  mainUi: MainUiState = MainUiState.instance();
   /** 底部安全区高度（vp）：列表末尾让位要自己叠上这一份 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 状态栏高度（vp）：自绘顶栏材质从 y=0 铺起 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 当前断点 / 横竖屏：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /** 主题色运行时值：图标成对 token 随 8 套主题色 + 深浅模式刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed
+  get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+  @Computed
+  get themeOn(): string {
+    return this.theme.themeOn;
+  }
   /** 登录态版本号：扫码登录 / 退出 / 失效广播后刷新账户区 */
-  @StorageProp(STORE_LOGIN_REV) @Watch('onLoginRevChanged') loginRev: number = 0;
+  @Computed
+  get loginRev(): number {
+    return this.signals.loginRev;
+  }
+  /** 远屏两栏：窗口宽 / 折叠展开态（LayoutState 已注册回写） */
+  @Computed
+  get windowWidthVp(): number {
+    return this.layout.windowWidthVp;
+  }
+  @Computed
+  get foldExpanded(): boolean {
+    return this.layout.foldExpanded;
+  }
+  @Computed
+  get deviceFoldable(): boolean {
+    return this.layout.deviceFoldable;
+  }
+  /** 宽屏两栏右栏当前展开的设置页 id */
+  @Local selectedPane: string = 'playback';
+  /** 两栏左栏导航列表滚动控制器 */
+  private leftScroller: Scroller = new Scroller();
+
   /** 页签切换：切回设置页时补刷一次值回显（二级页改动可能发生在别的页签） */
-  @StorageProp(STORE_ACTIVE_TAB) @Watch('onActiveTabChanged') activeTab: number = 0;
+  @Computed
+  get activeTab(): number {
+    return this.mainUi.activeTab;
+  }
   /**
    * 二级页出栈信号（NavStackHolder.setInterception 发布，Index 同款订阅）。
    * ⚠️ 值回显「实时刷新」的主通道：pushPathByName 的 onPop 只覆盖自己 push 的页，
    * 系统返回键 / NavStackHolder.pop() / replace 路径都靠这个信号兜住。
    */
-  @StorageProp(STORE_SUB_PAGE_ACTIVE) @Watch('onSubPageActiveChanged') subPageActive: boolean = false;
+  @Computed
+  get subPageActive(): boolean {
+    return this.mainUi.subPageActive;
+  }
 
-  @State loginUser: LoginUser | null = null;
+  @Local loginUser: LoginUser | null = null;
   /** 本地有 Cookie 但被服务端拒过一次：与「从未登录」必须分开 */
-  @State loginStale: boolean = false;
-  @State appVersion: string = '';
-  @State accountExpanded: boolean = false;
+  @Local loginStale: boolean = false;
+  /**
+   * 退出登录在途（logout 先 revokeLogin，15s 超时上限）。乐观 UI 标记：
+   * 点「退出登录」立即翻未登录，不等网络往返；期间登录页 onPop 等补刷
+   * 不得把旧账户翻回来。rev 真正 bump（clearLoginState 落地 / 窗口内
+   * 重新登录）时清除标记并回读真值。
+   */
+  @Local loggingOut: boolean = false;
+  @Local appVersion: string = '';
+  @Local accountExpanded: boolean = false;
+  /**
+   * 手动检查更新进行中。manualCheckUpdate 走镜像轮询最长可到 30s+，
+   * 期间再点直接忽略（行尾回显「正在检查…」）。
+   */
+  @Local checkingUpdate: boolean = false;
 
   /** 值回显快照（只在 refreshValues 里写，Builder 体内直读） */
-  @State valueCloudSync: string = '';
-  @State valuePlayback: string = '';
-  @State valueDownload: string = '';
-  @State valueAppearance: string = '';
-  @State valueFilter: string = '';
-  @State valuePlaylists: string = '';
-  @State valueLogs: string = '';
+  @Local valueCloudSync: string = '';
+  @Local valuePlayback: string = '';
+  @Local valueDownload: string = '';
+  @Local valueAppearance: string = '';
+  @Local valueFilter: string = '';
+  @Local valuePlaylists: string = '';
+  @Local valueLogs: string = '';
   /** 值版本号：每轮 refreshValues 递增，供带参 @Builder 体内的方法建立状态依赖 */
-  @State valuesRev: number = 0;
+  @Local valuesRev: number = 0;
 
   private topBlurUpdater: TopBlurProgressUpdater = new TopBlurProgressUpdater();
 
   private syncTopBlurProgress(): void {
+    const scroller: Scroller = this.twoPaneMode() ? this.leftScroller : TabScrollerHolder.settings;
     this.topBlurUpdater.setProgress(
-      (TabScrollerHolder.settings.currentOffset()?.yOffset ?? 0) / MaterialTokens.TITLE_BLUR_END_VP);
+      (scroller.currentOffset()?.yOffset ?? 0) / MaterialTokens.TITLE_BLUR_END_VP);
+  }
+
+  /**
+   * 宽屏两栏判定：PC 端恒分栏（窗口过窄时回落单列）；
+   * 平板 / 阔折叠内屏展开态仅在横屏且宽度非 sm 时分栏。
+   */
+  private twoPaneMode(): boolean {
+    if (IS_PC_DEVICE) {
+      return this.windowWidthVp <= 0 || this.windowWidthVp >= SETTINGS_TWO_PANE_MIN_VP;
+    }
+    if (!this.isLandscape || this.currentBreakpoint === BreakpointConstants.BREAKPOINT_SM) {
+      return false;
+    }
+    if (IS_TABLET_DEVICE) {
+      return true;
+    }
+    return this.deviceFoldable && this.foldExpanded;
+  }
+
+  /** 两栏总宽：min(窗口宽, 1280)；窗口未首发回落 840 */
+  private twoPaneMaxWidth(): number {
+    if (this.windowWidthVp > 0) {
+      return this.windowWidthVp > SETTINGS_TWOCOL_MAX_VP ? SETTINGS_TWOCOL_MAX_VP : this.windowWidthVp;
+    }
+    return BreakpointConstants.CONTENT_MAX_WIDTH_TWOCOL;
+  }
+
+  /** 左栏宽度：宽窗口（≥1100vp）取 320，其余 280 */
+  private leftPaneWidth(): number {
+    return this.windowWidthVp >= 1100 ? SETTINGS_LEFT_PANE_WIDE : SETTINGS_LEFT_PANE_W;
+  }
+
+  /** 两栏切换右栏页 */
+  private selectPane(id: string): void {
+    this.selectedPane = id;
+    this.refreshValues();
+  }
+
+  /** 两栏下的账户动作：未登录 / 失效→登录页；已登录→确认退出 */
+  private onNavAccountTap(): void {
+    if (this.loginUser === null || this.loginStale) {
+      this.pushLoginWithRefresh();
+      return;
+    }
+    this.confirmLogout();
   }
 
   aboutToAppear(): void {
@@ -205,25 +382,36 @@ export struct SettingsPage {
     this.loadAppVersion();
   }
 
-  onLoginRevChanged(): void {
+  @SyncMonitor('loginRev')
+  onLoginRevChanged(m: IMonitor): void {
+    // 退出在途时的 rev 变化 = clearLoginState 落地（或窗口内重新登录），一律回读真值
+    this.loggingOut = false;
     this.refreshLoginUi();
   }
 
   /** 切页签一律补刷：全是内存态 getter，无 IO，多刷几次无副作用 */
-  onActiveTabChanged(): void {
+  @SyncMonitor('activeTab')
+  onActiveTabChanged(m: IMonitor): void {
     this.refreshValues();
   }
 
   /** 二级页关闭（true → false）时重读全部 getter —— 值回显实时刷新的主通道 */
-  onSubPageActiveChanged(): void {
+  @SyncMonitor('subPageActive')
+  onSubPageActiveChanged(m: IMonitor): void {
     if (!this.subPageActive) {
       this.refreshValues();
     }
   }
 
   private refreshLoginUi(): void {
-    this.loginUser = getLoginUser();
-    this.loginStale = isLoginStale();
+    if (this.loggingOut) {
+      // 退出在途：强制未登录渲染，防止登录页 onPop 等补刷把旧账户翻回来
+      this.loginUser = null;
+      this.loginStale = false;
+    } else {
+      this.loginUser = getLoginUser();
+      this.loginStale = isLoginStale();
+    }
     this.updateSettingsSubtitle();
   }
 
@@ -308,8 +496,11 @@ export struct SettingsPage {
     if (key === 'version') {
       return this.appVersion;
     }
+    if (key === 'checkUpdate') {
+      return this.checkingUpdate ? '正在检查…' : this.appVersion;
+    }
     if (key === 'qq') {
-      return FEEDBACK_QQ_GROUP;
+      return '1群 / 2群';
     }
     return '';
   }
@@ -337,6 +528,9 @@ export struct SettingsPage {
     }
     if (action === ENTRY_ACTION_COPY) {
       return '复制到剪贴板';
+    }
+    if (action === ENTRY_ACTION_CHECK) {
+      return '检查更新';
     }
     return '展开或收起';
   }
@@ -370,6 +564,10 @@ export struct SettingsPage {
 
   private doLogout(): void {
     showAppToast('已退出登录', 1500);
+    // 乐观 UI：不等 revokeLogin（网络往返，15s 超时上限）返回，立即翻未登录；
+    // 真值对齐靠 clearLoginState → bumpLoginRev → @SyncMonitor('loginRev')。
+    this.loggingOut = true;
+    this.refreshLoginUi();
     logout();
   }
 
@@ -402,10 +600,65 @@ export struct SettingsPage {
     }
   }
 
-  private copyFeedbackGroup(): void {
-    copyText(FEEDBACK_QQ_GROUP).then((ok: boolean): void => {
-      showAppToast(ok ? `群号已复制：${FEEDBACK_QQ_GROUP}` : '复制失败，请重试', 1800);
+  /** 复制单个反馈群号并 toast 回执 */
+  private copyFeedbackGroupNumber(group: string): void {
+    copyText(group).then((ok: boolean): void => {
+      showAppToast(ok ? `群号已复制：${group}` : '复制失败，请重试', 1800);
     });
+  }
+
+  /** 反馈Q群（两个群）：点按弹选择框，按所选群复制群号 */
+  private copyFeedbackGroup(): void {
+    showAppAlertDialog(this.getUIContext(), {
+      title: '反馈Q群',
+      message: `1群：${FEEDBACK_QQ_GROUP}\n2群：${FEEDBACK_QQ_GROUP_2}`,
+      primaryButton: {
+        value: '复制 1 群',
+        action: (): void => {
+          this.copyFeedbackGroupNumber(FEEDBACK_QQ_GROUP);
+        }
+      },
+      secondaryButton: {
+        value: '复制 2 群',
+        action: (): void => {
+          this.copyFeedbackGroupNumber(FEEDBACK_QQ_GROUP_2);
+        }
+      }
+    });
+  }
+
+  /** PC 快捷键说明弹窗（仅 PC / 2in1 展示入口） */
+  private showPcShortcuts(): void {
+    showAppInfoDialog(this.getUIContext(), {
+      title: 'PC 快捷键',
+      message: '空格：播放 / 暂停\n← / →：快退 / 快进 5 秒（Shift 为 30 秒）\nCtrl + ← / →：上一首 / 下一首\nCtrl + F：搜索\nCtrl + L：收藏 / 取消收藏当前曲\nCtrl + 1~4：切换页签\nEsc：收起播放页 / 返回\n多媒体键：播放暂停 / 上一首 / 下一首\n鼠标右键：打开条目菜单',
+      confirmText: '知道了'
+    });
+  }
+
+  /**
+   * 「关于帮助」卡片「检查更新」行：手动检查 GitHub Releases ——
+   * 有新版本：manualCheckUpdate 已写 STORE_UPDATE_INFO，弹窗由 Index 根部的
+   * UpdateDialogHost 展示（不 toast，弹窗本身就是回执）；
+   * 已是最新 / 检查失败：toast 回执。防重入（checkingUpdate）。
+   */
+  private checkUpdateFromSettings(): void {
+    if (this.checkingUpdate) {
+      return;
+    }
+    this.checkingUpdate = true;
+    manualCheckUpdate()
+      .then((found: boolean): void => {
+        if (!found) {
+          showAppToast('已是最新版本', 1800);
+        }
+      })
+      .catch((e: BusinessError): void => {
+        showAppToast(`检查失败：${e.message}`, 2500);
+      })
+      .finally((): void => {
+        this.checkingUpdate = false;
+      });
   }
 
   private memberLabel(): string {
@@ -522,6 +775,10 @@ export struct SettingsPage {
         SymbolGlyph($r('sys.symbol.doc_filled_on_doc'))
           .fontSize(16)
           .fontColor([$r('app.color.text_secondary')])
+      } else if (action === ENTRY_ACTION_CHECK) {
+        SymbolGlyph($r('sys.symbol.arrow_clockwise'))
+          .fontSize(16)
+          .fontColor([$r('app.color.text_secondary')])
       } else if (action === ENTRY_ACTION_FOLD_ACCOUNT) {
         // 折叠态是状态变量 → 必须在 Builder 体内现算，不能当参数传
         SymbolGlyph(this.accountExpanded ? $r('sys.symbol.chevron_up') : $r('sys.symbol.chevron_down'))
@@ -538,6 +795,7 @@ export struct SettingsPage {
         pressed: { .backgroundColor($r('app.color.press_overlay')) },
         normal: { .backgroundColor(Color.Transparent) }
       })
+      .hoverEffect(HoverEffect.Highlight)
       .accessibilityText(`${title} ${this.entryValueOf(valueKey)} ${this.actionText(action)}`)
       .accessibilityLevel('yes')
       .onClick((): void => {
@@ -545,8 +803,301 @@ export struct SettingsPage {
       })
   }
 
+  /** 两栏左栏导航行：图标 + 标题，选中态主题色浅底 + 图标实底反白 */
+  @Builder
+  SettingsNavRow(paneId: string, title: string, glyph: Resource, onTap: () => void) {
+    Row() {
+      Row() {
+        Row() {
+          SymbolGlyph(glyph)
+            .fontSize(15)
+            .fontColor([this.selectedPane === paneId && paneId.length > 0
+              ? Color.White : this.iconForeground()])
+        }
+        .width(24)
+        .height(24)
+        .borderRadius(6)
+        .backgroundColor(this.selectedPane === paneId && paneId.length > 0
+          ? this.themePrimary : this.iconBackground())
+        .justifyContent(FlexAlign.Center)
+
+        Text(title)
+          .fontSize(14)
+          .fontWeight(this.selectedPane === paneId && paneId.length > 0
+            ? FontWeight.Medium : FontWeight.Normal)
+          .fontColor($r('app.color.text_primary'))
+          .maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis })
+          .layoutWeight(1)
+          .margin({ left: 10 })
+
+        if (paneId.length === 0) {
+          SymbolGlyph($r('sys.symbol.chevron_right'))
+            .fontSize(14)
+            .fontColor([$r('app.color.text_tertiary')])
+        }
+      }
+      .width('100%')
+      .height(46)
+      .padding({ left: 10, right: 10 })
+      .alignItems(VerticalAlign.Center)
+      .borderRadius(10)
+      .stateStyles({
+        pressed: { .backgroundColor($r('app.color.press_overlay')) },
+        normal: { .backgroundColor(Color.Transparent) }
+      })
+      .onClick((): void => {
+        onTap();
+      })
+    }
+    .width('100%')
+    .borderRadius(10)
+    .backgroundColor(this.selectedPane === paneId && paneId.length > 0
+      ? this.themeSurface : Color.Transparent)
+  }
+
+  /** 两栏左栏：全部分组入口的导航列 */
+  @Builder
+  LeftNavPane() {
+    List({ scroller: this.leftScroller }) {
+      ListItem() {
+        Row().width('100%').height(8)
+      }
+
+      ListItem() {
+        SectionHeader({ headerText: '账户同步' })
+      }
+      ListItem() {
+        InsetCard() {
+          this.SettingsNavRow('', this.loginUser !== null
+            ? (this.loginStale ? '重新登录' : this.loginUser.uname) : '登录 B 站账号',
+            $r('sys.symbol.person_2_fill'), (): void => {
+              this.onNavAccountTap();
+            })
+          CardDivider()
+          this.SettingsNavRow('cloud', '云端同步', $r('sys.symbol.icloud'), (): void => {
+            this.selectPane('cloud');
+          })
+          if (this.loginUser !== null) {
+            CardDivider()
+            this.SettingsNavRow('favsync', '收藏同步', $r('sys.symbol.arrow_clockwise'), (): void => {
+              this.selectPane('favsync');
+            })
+            CardDivider()
+            this.SettingsNavRow('history', '观看历史', $r('sys.symbol.clock_fill'), (): void => {
+              this.selectPane('history');
+            })
+            CardDivider()
+            this.SettingsNavRow('follows', '我的关注', $r('sys.symbol.person_2_fill'), (): void => {
+              this.selectPane('follows');
+            })
+            CardDivider()
+            this.SettingsNavRow('live', '收听直播', $r('sys.symbol.dot_radiowaves_left_and_right'), (): void => {
+              this.selectPane('live');
+            })
+          }
+        }
+      }
+
+      ListItem() {
+        SectionHeader({ headerText: '常用设置' })
+      }
+      ListItem() {
+        InsetCard() {
+          this.SettingsNavRow('playback', '播放设置', $r('sys.symbol.play_fill'), (): void => {
+            this.selectPane('playback');
+          })
+          CardDivider()
+          this.SettingsNavRow('download', '下载存储', $r('sys.symbol.arrow_down_to_line'), (): void => {
+            this.selectPane('download');
+          })
+          CardDivider()
+          this.SettingsNavRow('appearance', '外观设置', $r('sys.symbol.paintpalette_fill'), (): void => {
+            this.selectPane('appearance');
+          })
+          CardDivider()
+          this.SettingsNavRow('filter', '首页筛选', $r('sys.symbol.funnel'), (): void => {
+            this.selectPane('filter');
+          })
+        }
+      }
+
+      ListItem() {
+        SectionHeader({ headerText: '数据工具' })
+      }
+      ListItem() {
+        InsetCard() {
+          this.SettingsNavRow('playlists', '歌单备份', $r('sys.symbol.doc_filled_on_doc'), (): void => {
+            this.selectPane('playlists');
+          })
+          CardDivider()
+          this.SettingsNavRow('appicon', '应用图标', $r('sys.symbol.waveform'), (): void => {
+            this.selectPane('appicon');
+          })
+          CardDivider()
+          this.SettingsNavRow('logs', '报错记录', $r('sys.symbol.doc_text_fill'), (): void => {
+            this.selectPane('logs');
+          })
+          CardDivider()
+          this.SettingsNavRow('asr', '转写模型', $r('sys.symbol.waveform'), (): void => {
+            this.selectPane('asr');
+          })
+        }
+      }
+
+      ListItem() {
+        SectionHeader({ headerText: '关于帮助' })
+      }
+      ListItem() {
+        InsetCard() {
+          if (IS_PC_DEVICE) {
+            this.SettingsNavRow('', 'PC 快捷键', $r('sys.symbol.list_bullet'), (): void => {
+              this.showPcShortcuts();
+            })
+            CardDivider()
+          }
+          this.SettingsNavRow('', '更新日志', $r('sys.symbol.list_bullet'), (): void => {
+            showFullChangelog();
+          })
+          CardDivider()
+          this.SettingsNavRow('', '检查更新', $r('sys.symbol.arrow_down_to_line'), (): void => {
+            this.checkUpdateFromSettings();
+          })
+          CardDivider()
+          this.SettingsNavRow('reward', '打赏作者', $r('sys.symbol.heart_fill'), (): void => {
+            this.selectPane('reward');
+          })
+          CardDivider()
+          this.SettingsNavRow('', '应用邀测', $r('sys.symbol.TV_tv'), (): void => {
+            this.confirmPiLinkJump();
+          })
+          CardDivider()
+          this.SettingsNavRow('about', '关于项目', $r('sys.symbol.info_circle_fill'), (): void => {
+            this.selectPane('about');
+          })
+          CardDivider()
+          this.SettingsNavRow('', '反馈Q群', $r('sys.symbol.person_2_fill'), (): void => {
+            this.copyFeedbackGroup();
+          })
+        }
+      }
+      ListItem() {
+        Row().width('100%').height(24)
+      }
+    }
+    .width('100%')
+    .height('100%')
+    .edgeEffect(EdgeEffect.Spring)
+    .cachedCount(10)
+    .scrollBar(BarState.Off)
+    .onDidScroll((_x: number, _y: number): void => {
+      this.syncTopBlurProgress();
+    })
+    .onScrollStop((): void => {
+      this.syncTopBlurProgress();
+    })
+  }
+
+  /** 两栏右栏页头：标题 + 一句话说明 */
+  @Builder
+  PaneHeader() {
+    Column() {
+      Text(settingsPaneMetaOf(this.selectedPane).title)
+        .fontSize(22)
+        .fontWeight(FontWeight.Medium)
+        .fontColor($r('app.color.text_primary'))
+      Text(settingsPaneMetaOf(this.selectedPane).desc)
+        .fontSize(13)
+        .fontColor($r('app.color.text_tertiary'))
+        .margin({ top: 4 })
+    }
+    .width('100%')
+    .height(72)
+    .justifyContent(FlexAlign.Center)
+    .alignItems(HorizontalAlign.Start)
+    .padding({ left: 24, right: 24 })
+  }
+
+  /** 两栏右栏正文：按 selectedPane 就地展开对应二级页（embedded = true） */
+  @Builder
+  PaneBody() {
+    if (this.selectedPane === 'download') {
+      DownloadSettingsPage({ embedded: true })
+    } else if (this.selectedPane === 'appearance') {
+      AppearanceSettingsPage({ embedded: true })
+    } else if (this.selectedPane === 'filter') {
+      HomeFeedFilterPage({ embedded: true })
+    } else if (this.selectedPane === 'playlists') {
+      PlaylistBackupPage({ embedded: true })
+    } else if (this.selectedPane === 'appicon') {
+      AppIconSettingsPage({ embedded: true })
+    } else if (this.selectedPane === 'logs') {
+      PlaybackLogPage({ embedded: true })
+    } else if (this.selectedPane === 'asr') {
+      AsrModelPage({ embedded: true })
+    } else if (this.selectedPane === 'cloud') {
+      CloudSyncPage({ embedded: true })
+    } else if (this.selectedPane === 'favsync') {
+      FavSyncPage({ embedded: true })
+    } else if (this.selectedPane === 'history') {
+      WatchHistoryPage({ embedded: true })
+    } else if (this.selectedPane === 'follows') {
+      FollowsPage({ embedded: true })
+    } else if (this.selectedPane === 'live') {
+      LivePage({ embedded: true })
+    } else if (this.selectedPane === 'reward') {
+      RewardPage({ embedded: true })
+    } else if (this.selectedPane === 'about') {
+      AboutPage({ embedded: true })
+    } else {
+      PlaybackSettingsPage({ embedded: true })
+    }
+  }
+
+  /** 宽屏两栏正文：左导航列 + 右详情 */
+  @Builder
+  TwoPaneBody() {
+    Row() {
+      Column() {
+        this.LeftNavPane()
+      }
+      .width(this.leftPaneWidth())
+      .height('100%')
+
+      Divider()
+        .vertical(true)
+        .height('100%')
+        .strokeWidth(0.5)
+        .color($r('app.color.bg_divider'))
+
+      Column() {
+        this.PaneHeader()
+        Column() {
+          this.PaneBody()
+        }
+        .width('100%')
+        .layoutWeight(1)
+      }
+      .layoutWeight(1)
+      .height('100%')
+    }
+    .width('100%')
+    .height('100%')
+    .alignItems(VerticalAlign.Top)
+  }
+
   build() {
     Stack() {
+      if (this.twoPaneMode()) {
+        Column() {
+          this.TwoPaneBody()
+        }
+        .width('100%')
+        .height('100%')
+        .padding({ top: this.safeTop + NAV_TITLE_BAR_HEIGHT })
+        .constraintSize({ maxWidth: this.twoPaneMaxWidth() })
+        .backgroundColor($r('app.color.bg_page'))
+      } else {
       Column() {
         List({ scroller: TabScrollerHolder.settings }) {
           // 顶部空白占位：列表视口铺满全屏，首个真实条目恰从根标题栏底起排
@@ -762,17 +1313,31 @@ export struct SettingsPage {
             }
           }
 
-          // ── E 关于帮助（用户 2026-11-09 23:35 定稿：不做折叠，5 行常驻）──
+          // ── E 关于帮助（用户 2026-11-09 23:35 定稿：不做折叠，6 行常驻）──
           // 分组标题 + 常驻卡片，与其它三区同构；没有展开/收起状态。
-          // 代价：首屏放不下 5 行，靠列表滚动（contentEndOffset 已为胶囊让位）。
+          // 代价：首屏放不下 6 行，靠列表滚动（contentEndOffset 已为胶囊让位）。
           ListItem() {
             SectionHeader({ headerText: '关于帮助' })
           }
           ListItem() {
             InsetCard() {
+              if (IS_PC_DEVICE) {
+                this.SettingEntryRow('PC 快捷键', $r('sys.symbol.list_bullet'),
+                  '', ENTRY_ACTION_DIALOG, (): void => {
+                    this.showPcShortcuts();
+                  })
+                CardDivider()
+              }
               this.SettingEntryRow('更新日志', $r('sys.symbol.list_bullet'),
                 '', ENTRY_ACTION_DIALOG, (): void => {
                   showFullChangelog();
+                })
+              CardDivider()
+              // 「检查更新」：GitHub Releases 手动检查（启动自动检查在 Index，
+              // 24h 节流 + 同版本自动弹窗至多一次；此处手动不受限）。
+              this.SettingEntryRow('检查更新', $r('sys.symbol.arrow_down_to_line'),
+                'checkUpdate', ENTRY_ACTION_CHECK, (): void => {
+                  this.checkUpdateFromSettings();
                 })
               CardDivider()
               this.SettingEntryRow('打赏作者', $r('sys.symbol.heart_fill'),
@@ -818,6 +1383,7 @@ export struct SettingsPage {
         .width('100%')
         .height('100%')
         .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+      }
 
       TopGradientBlurOverlay({
         barHeightVp: this.safeTop + NAV_TITLE_BAR_HEIGHT,

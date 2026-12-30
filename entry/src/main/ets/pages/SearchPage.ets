@@ -34,8 +34,9 @@
 import * as BilibiliApi from '../api/BilibiliApi';
 import { UserSearchResult, SearchResultItem } from '../api/BilibiliApi';
 import { searchNeteasePlaylists, NeteasePlaylistSummary, NeteasePlaylistSearchResult } from '../api/NeteaseApi';
-import { NeteasePlaylistRow } from '../components/NeteasePlaylistItem';
-import { Playlist, Track, VideoDetail, buildTrack, ITEM_DISPLAY_LIST, ITEM_DISPLAY_GRID } from '../model/MusicModels';
+import { NeteasePlaylistRow, NeteasePlaylistWideCard } from '../components/NeteasePlaylistItem';
+import { Playlist, Track, VideoDetail, buildTrack, ITEM_DISPLAY_GRID, ITEM_DISPLAY_WIDE } from '../model/MusicModels';
+import { ITEM_WIDE_CARD_EDGE } from '../common/constants/ItemWideCardTokens';
 import { LibraryStore } from '../service/LibraryStore';
 import { TrackItem } from '../components/TrackItem';
 import { TrackCard } from '../components/TrackCard';
@@ -48,11 +49,12 @@ import {
   CustomContentDialog,
   CapsuleSegmentButtonV2,
   LengthMetrics,
-  SegmentButtonV2Items
+  SegmentButtonV2Items,
+  componentUtils
 } from '@kit.ArkUI';
 import { SearchStateHolder } from '../service/SearchStateHolder';
 import { NavStackHolder } from '../service/NavStackHolder';
-import { UpSpaceRouteParam, NavRouteParamReader, SearchRouteParam } from '../service/NavRouteParams';
+import { UpSpaceRouteParam, NavRouteParamReader, SearchRouteParam, SearchLongTakeParam } from '../service/NavRouteParams';
 import { SearchHistoryStore } from '../service/SearchHistoryStore';
 import { PLAYBACK_LOG_INFO, PLAYBACK_LOG_ERROR, recordPlaybackLog } from '../service/PlaybackLogStore';
 import { AppPreferences } from '../preferences/AppPreferences';
@@ -60,20 +62,16 @@ import {
   CONTENT_END_OFFSET,
   DEFAULT_PLAYLIST_NAME,
   PREF_COMMON_WORDS,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_ITEM_DISPLAY_STYLE,
-  STORE_THEME_DEEP,
-  STORE_THEME_ON,
-  STORE_THEME_PRIMARY,
-  STORE_SEARCH_KEYWORD,
-  STORE_WINDOW_HEIGHT_VP
+  STORE_SEARCH_KEYWORD
 } from '../common/Constants';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
 import { showAppToast } from '../components/AppToast';
 import { showConfirm } from '../components/AppAlertDialog';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { SearchUiState } from '../common/state/SearchUiState';
+import { UiSettingsState } from '../common/state/UiSettingsState';
 import { dialogBodyMaxHeightVp } from '../common/utils/DeviceForm';
 import {
   PairOf,
@@ -185,35 +183,70 @@ const NETEASE_SEARCH_PAGE_SIZE: number = 30;
 /** 诊断：SearchPage 实例号（排查「平板下 searchSubmit 绑到旧实例」） */
 let searchPageInstanceSeq: number = 0;
 
-@Component
+/**
+ * 一镜到底展开源组件的窗口矩形（vp，窗口坐标系）。
+ * 显式 class 而非对象字面量（ArkTS 禁无类型字面量），字段经
+ * longTakeRectVp() 换算校验后填入。
+ */
+class LongTakeRect {
+  x: number = 0;
+  y: number = 0;
+  w: number = 0;
+  h: number = 0;
+}
+
+@ComponentV2
 export struct SearchPage {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  searchUi: SearchUiState = SearchUiState.instance();
+  uiSettings: UiSettingsState = UiSettingsState.instance();
+
   /**
-   * 搜索关键词（页面 / 标题栏行共享的双向状态）：
-   * SearchInputBar 的输入框 onChange 直改它，页面点历史词条也改它，
-   * 两侧经 AppStorage 即时互见。初值取 holder 的会话词（与栏组件同源）。
+   * 搜索关键词（页面 / 标题栏行共享的双向状态，@Computed 只读镜像
+   * SearchUiState.searchKeyword）：SearchInputBar 的输入框 onChange 直改它，
+   * 页面点历史词条也改它，两侧经 AppStorage 即时互见（本页回写一律走
+   * AppStorage.setOrCreate，StoreSync 自动镜像回域类）。
    */
-  @StorageLink(STORE_SEARCH_KEYWORD) keyword: string = SearchStateHolder.keyword;
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
+  @Computed get keyword(): string {
+    return this.searchUi.searchKeyword;
+  }
+  @Computed get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
   /** 新建常用搜索词弹窗「添加」自绘按钮的实底/文字色（见 AddWordBody） */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /**
    * 窗口高（vp，Index 常驻回写）：弹窗正文列表的高度上限在矮窗口
    * （Pura X 折叠外屏 326×326 等）按窗口高 90% 收口防截断，
    * 见 dialogBodyMaxHeightVp。
    */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
-  @State @Watch('onListSourceChanged') results: Track[] = SearchStateHolder.results;
+  @Computed get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
+  @Computed get themeOn(): string {
+    return this.theme.themeOn;
+  }
+  @Local results: Track[] = SearchStateHolder.results;
   // ===== 列表数据源（LazyForEach 渲染）=====
-  // 结果数组 + UP 搜索结果都挂 @Watch('onListSourceChanged')：整表替换与 push
-  // 追加都会触发（V1 数组代理拦截 push），对应 ArrayDataSource 整表 reload +
-  // 两列 PairDataSource sync。reload 语义与搜索数据流天然匹配：新搜索必是
-  // 整表换源；翻页 push 时 LazyForEach 只重建可视区，代价可控。
+  // 结果数组 + UP / 歌单搜索结果都挂 @SyncMonitor：整表替换触发（V2 的 @Local
+  // push 不保证触发 monitor，翻页追加一律整表重赋值），对应 ArrayDataSource
+  // 整表 reload + 两列 PairDataSource sync。reload 语义与搜索数据流天然匹配：
+  // 新搜索必是整表换源；翻页追加时 LazyForEach 只重建可视区，代价可控。
   private resultSource: ArrayDataSource<Track> = new ArrayDataSource<Track>([]);
   private resultPairs: PairDataSource<Track> = new PairDataSource<Track>(this.resultSource);
-  @State loading: boolean = false;
+
+  /** 结果数组整表重赋值：同步视频结果数据源（resultSource + 两列 PairDataSource） */
+  @SyncMonitor('results')
+  onResultsChanged(m: IMonitor): void {
+    this.resultSource.reload(this.results);
+    this.resultPairs.sync();
+  }
+  @Local loading: boolean = false;
   /** 是否已执行过一次搜索：用于区分「还没搜」和「搜了但没结果」，避免空态文案误导。 */
-  @State searched: boolean = false;
+  @Local searched: boolean = false;
   /** 诊断用实例号（aboutToAppear 分配） */
   private pageId: number = 0;
   /**
@@ -225,20 +258,28 @@ export struct SearchPage {
   /** initialKeyword 一次性闸门：返回本页（onAppear 再次触发）不重搜 */
   private initialSearchDone: boolean = false;
   /** 底部安全区高度（vp）：列表末尾让位要自己叠上这一份（含二级页悬浮播放条避让） */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /**
    * 状态栏高度（vp）：历史面板 / 遮罩按标题栏下沿定位，定位公式含它。
    */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /**
    * 顶栏渐变模糊层进度更新器：onDidScroll / onScrollStop
-   * 命令式驱动（不标 @State，滚动高频回调零重建），见 syncTopBlurProgress。
+   * 命令式驱动（不标 @Local，滚动高频回调零重建），见 syncTopBlurProgress。
    */
   private topBlurUpdater: TopBlurProgressUpdater = new TopBlurProgressUpdater();
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中，见 build 里的 constraintSize */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时结果条目两列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /** 横屏宽屏（窗口 ≥600vp 的横屏）时条目两列显示；竖屏 / 窄窗口单列不变 */
   private isTwoCol(): boolean {
@@ -246,7 +287,9 @@ export struct SearchPage {
   }
 
   /** 条目展示（外观设置「条目展示」）：长条（默认）/ 大封面双列网格 */
-  @StorageProp(STORE_ITEM_DISPLAY_STYLE) itemDisplay: string = ITEM_DISPLAY_LIST;
+  @Computed get itemDisplay(): string {
+    return this.uiSettings.itemDisplayStyle;
+  }
 
   /**
    * 大封面模式：**视频结果**以双列网格卡（TrackCard）渲染，竖屏 / 横屏均双列；
@@ -257,10 +300,15 @@ export struct SearchPage {
     return this.itemDisplay === ITEM_DISPLAY_GRID;
   }
 
+  /** 16:9 长条卡片模式（长条型布局，TrackItem 内部切宽卡片） */
+  private isWide(): boolean {
+    return this.itemDisplay === ITEM_DISPLAY_WIDE;
+  }
+
   /** 最近搜索词（最新在前，最多 SEARCH_HISTORY_MAX 条）。持久化在 service/SearchHistoryStore.ts */
-  @State history: string[] = [];
+  @Local history: string[] = [];
   /** 页签区当前页签：'history' 最近搜索 / 'hot' B 站热搜 */
-  @State searchSectionTab: string = 'history';
+  @Local searchSectionTab: string = 'history';
   /** 「最近搜索 / 热搜」官方分段按钮条目：静态一次构造 */
   private historySegItems: SegmentButtonV2Items = new SegmentButtonV2Items([
     { text: '最近搜索' },
@@ -271,22 +319,22 @@ export struct SearchPage {
     return makeBiliSegmentColors();
   }
   /** B 站热搜词（点「热搜」页签拉取，榜单顺序，页面存活期内缓存） */
-  @State hotWords: string[] = [];
+  @Local hotWords: string[] = [];
   /** 热搜拉取中（右角「刷新」按钮与加载态共用） */
-  @State hotLoading: boolean = false;
+  @Local hotLoading: boolean = false;
   /** 热搜是否已拉取过（避免每次切页签都打接口；「刷新」按钮重置它强制重拉） */
   private hotLoaded: boolean = false;
   /** 常用搜索词（初始页快捷入口）：aboutToAppear 从偏好读完整列表，无存档回落默认表；增删即时落盘 */
-  @State commonWords: string[] = [];
+  @Local commonWords: string[] = [];
   /** 常用搜索词编辑态：长按任一词进入 —— 词旁显示 ✕（点击删除），点词体退出 */
-  @State wordsEditing: boolean = false;
+  @Local wordsEditing: boolean = false;
   /** 「新建常用搜索词」弹窗输入草稿 */
-  @State newWordDraft: string = '';
+  @Local newWordDraft: string = '';
 
   /** Refresh 组件的转圈状态（$$ 双向绑定，干完活必须落回 false 才会收起） */
-  @State refreshing: boolean = false;
+  @Local refreshing: boolean = false;
   /** 加载更多进行中 */
-  @State loadingMore: boolean = false;
+  @Local loadingMore: boolean = false;
 
   /**
    * ── 下拉刷新头（骨架接管）──
@@ -296,13 +344,13 @@ export struct SearchPage {
    *   · 收尾 —— Done 后 250ms 淡出，动画放完再摘节点（句柄兜底回收）。
    */
   /** 刷新头骨架是否渲染（双骨架闸门：整屏骨架在场时必须为 false） */
-  @State showPullSkeleton: boolean = false;
+  @Local showPullSkeleton: boolean = false;
   /** 当前下拉偏移（vp）：onOffsetChange 每帧回写，只写状态、无副作用 */
-  @State pullOffset: number = 0;
+  @Local pullOffset: number = 0;
   /** 刷新头骨架透明度 ＝ 下拉进度（0..1，跟手不套 animateTo） */
-  @State pullSkelOpacity: number = 0;
+  @Local pullSkelOpacity: number = 0;
   /** 刷新头骨架纵移（vp）：下拉时从上方 12vp 落位 */
-  @State pullSkelOffsetY: number = PULL_SKELETON_SETTLE_VP;
+  @Local pullSkelOffsetY: number = PULL_SKELETON_SETTLE_VP;
   /** Done 后骨架淡出的收尾句柄（照 PlayButtonComponent 的定时器回收模式） */
   private pullFadeTimer: number = -1;
   /** 下拉刷新区占位：ComponentContent 构造依赖 UIContext，属性初始化时未就绪，aboutToAppear 里建 */
@@ -317,12 +365,12 @@ export struct SearchPage {
   private searchPage: number = 1;
   private searchTotalPages: number = 0;
 
-  @State playlistOptions: Playlist[] = [];
-  @State pickerTrack: Track | null = null;
+  @Local playlistOptions: Playlist[] = [];
+  @Local pickerTrack: Track | null = null;
 
   /** 「保存合集为歌单」：展开成功后让用户确认歌单名（默认取音频标题） */
-  @State collectionName: string = '';
-  @State pendingCollectionTracks: Track[] = [];
+  @Local collectionName: string = '';
+  @Local pendingCollectionTracks: Track[] = [];
   /**
    * 「保存合集为歌单」对话框：CustomContentDialog 标准对话框，走
    * CustomDialogController，绝不走 promptAction —— 崩溃史见
@@ -350,30 +398,79 @@ export struct SearchPage {
   /**
    * 子页转场的横移量（相对页面自身宽度）：常驻 '0%'，
    * 转场代理里按 push/pop 方向临时改写（见 navTransitionDelegate）。
+   * 一镜到底 morph 分支复用它承载横移（写百分比串，见 applyMorphStart），
+   * 与横滑分支共用同一个 translate.x 绑定。
    */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
+
+  /**
+   * 一镜到底入口参数（首页搜索框 / 标题栏搜索按钮 push 携带）：
+   * srcId 非空且源组件可查时 push/pop 转场走「源组件矩形 → 全屏」
+   * morph（见 navTransitionDelegate），否则普通横滑。
+   * aboutToAppear 读路由参数；矩形不随参数走，转场时实时查询
+   * （首页滚动后返回也对齐最新位置，见 longTakeRectVp）。
+   */
+  private longTakeSrcId: string = '';
+  private longTakeRadiusVp: number = 0;
+  /** 展开锚定模式（入参 anchorTop）：true = 顶边锚定不透明（搜索框，华为音乐式）；false = 中心锚定渐显（标题栏按钮） */
+  private longTakeAnchorTop: boolean = false;
+
+  /**
+   * 一镜到底 morph 状态（build 根节点绑 translate.y / scale /
+   * borderRadius / opacity；translate.x 经 navTransX 百分比承载）：
+   * 常驻 identity（不缩放 / 不位移 / 无圆角 / 不透明），转场代理里
+   * 写 morph 态（applyMorphStart）或回 identity（applyMorphEnd）。
+   */
+  @Local morphScaleX: number = 1;
+  @Local morphScaleY: number = 1;
+  @Local morphTyVp: number = 0;
+  @Local morphRadiusVp: number = 0;
+  @Local morphOpacity: number = 1;
+  /**
+   * scale 锚点（页面自身坐标系，vp）：顶边锚定模式取 (0,0)（页面左上角，
+   * 缩放后顶边贴源搜索框、向下展开），中心锚定模式取页面中心（自源矩形
+   * 中心向四周展开）。scale=1 时锚点无效；applyMorphEnd 不回写锚点 ——
+   * 让转场起止态锚点一致，避免动画期间锚点参与插值产生漂移。
+   */
+  @Local morphPivotXVp: number = 0;
+  @Local morphPivotYVp: number = 0;
+
+  /**
+   * 窗口内容区宽（vp，EntryAbility 首帧前首发 / Index 窗口级监听回写）：
+   * morph 缩放与位移换算的分母（页面全屏，自身宽 = 窗口宽）。
+   */
+  @Computed get windowWidthVp(): number {
+    return this.layout.windowWidthVp;
+  }
 
   /**
    * UP 主搜索结果：与视频结果**同一次搜索并发返回**（doSearch 同时发
    * `searchVideo` + `searchUser`），渲染在结果页签「UP主」的竖排列表里，
    * 支持真分页（userPage / userTotalPages / loadMoreUsers）。
    */
-  @State @Watch('onListSourceChanged') userResults: UserSearchResult[] = [];
+  @Local userResults: UserSearchResult[] = [];
   /**
-   * UP 页签列表数据源（LazyForEach 渲染）：userResults 整表替换与 push 追加
-   * 都经 @Watch 触发 reload（V1 数组代理拦截 push），与视频 resultSource 同口径。
+   * UP 页签列表数据源（LazyForEach 渲染）：userResults 整表重赋值
+   * 经 @SyncMonitor 触发 reload（V2 push 不保证触发 monitor，追加一律整表重赋值），
+   * 与视频 resultSource 同口径。
    */
   private userSource: ArrayDataSource<UserSearchResult> = new ArrayDataSource<UserSearchResult>([]);
+
+  /** UP 结果整表重赋值：同步 UP 主结果数据源 */
+  @SyncMonitor('userResults')
+  onUserResultsChanged(m: IMonitor): void {
+    this.userSource.reload(this.userResults);
+  }
   /**
    * 结果页签：'video' 视频（默认）/ 'up' UP主。一次搜索两类结果并发返回，
    * 分页签独立展示独立分页；新搜索与清空回初始页都重置回 'video'。
    */
-  @State resultTab: string = 'video';
+  @Local resultTab: string = 'video';
   /** UP 结果已加载到第几页 / 共几页（0 表示未知，允许先试一页，与视频同口径） */
   private userPage: number = 1;
   private userTotalPages: number = 0;
   /** UP 页签上拉加载更多进行中（onReachEnd 闸门与 footer 状态共用） */
-  @State userLoadingMore: boolean = false;
+  @Local userLoadingMore: boolean = false;
   /** 结果页签分段按钮条目：静态一次构造 */
   private resultSegItems: SegmentButtonV2Items = new SegmentButtonV2Items([
     { text: '视频' },
@@ -386,16 +483,22 @@ export struct SearchPage {
    * 渲染在结果页签「歌单」的 NeteasePlaylistRow 竖排列表里（组件自带点击
    * → NeteasePlaylist 预览页），offset 游标真分页（loadMoreNeteasePlaylists）。
    */
-  @State @Watch('onListSourceChanged') playlistResults: NeteasePlaylistSummary[] = [];
-  /** 歌单页签列表数据源（LazyForEach 渲染）：与 userSource 同口径（@Watch reload） */
+  @Local playlistResults: NeteasePlaylistSummary[] = [];
+  /** 歌单页签列表数据源（LazyForEach 渲染）：与 userSource 同口径（@SyncMonitor reload） */
   private playlistSource: ArrayDataSource<NeteasePlaylistSummary> =
     new ArrayDataSource<NeteasePlaylistSummary>([]);
+
+  /** 歌单结果整表重赋值：同步歌单结果数据源 */
+  @SyncMonitor('playlistResults')
+  onPlaylistResultsChanged(m: IMonitor): void {
+    this.playlistSource.reload(this.playlistResults);
+  }
   /** 歌单搜索 offset 游标（已取条数，翻页 +=） */
   private playlistOffset: number = 0;
   /** 歌单搜索服务端总数（playlistCount；0 = 未知，hasMore 放行试探一页） */
   private playlistTotal: number = 0;
   /** 歌单页签上拉加载更多进行中（onReachEnd 闸门与 footer 状态共用） */
-  @State playlistLoadingMore: boolean = false;
+  @Local playlistLoadingMore: boolean = false;
 
   /**
    * 请求序号（竞态保护）：快速连搜两次时，先发的那次可能后返回，
@@ -404,22 +507,7 @@ export struct SearchPage {
    */
   private searchSeq: number = 0;
 
-  /**
-   * 列表数组变化（@Watch 携带属性名）：同步对应数据源。
-   * 初始赋值不触发 @Watch，会话恢复场景由 syncAllListSources（aboutToAppear）兜底。
-   */
-  private onListSourceChanged(propName: string): void {
-    if (propName === 'results') {
-      this.resultSource.reload(this.results);
-      this.resultPairs.sync();
-    } else if (propName === 'userResults') {
-      this.userSource.reload(this.userResults);
-    } else if (propName === 'playlistResults') {
-      this.playlistSource.reload(this.playlistResults);
-    }
-  }
-
-  /** 初值同步（@Watch 不触发初始赋值）：会话恢复的搜索结果等在挂载时补一次 */
+  /** 初值同步（@SyncMonitor 不响应初始化）：会话恢复的搜索结果等在挂载时补一次 */
   private syncAllListSources(): void {
     this.resultSource.reload(this.results);
     this.resultPairs.sync();
@@ -439,7 +527,8 @@ export struct SearchPage {
     // 这里的自增能同时作废三条路径，防止清空后旧响应把结果回填回来。
     ++this.searchSeq;
     SearchStateHolder.clear();
-    this.keyword = '';
+    AppStorage.setOrCreate(STORE_SEARCH_KEYWORD, '');
+    this.searchUi.searchKeyword = '';
     this.results = [];
     this.userResults = [];
     this.searchKeyword = '';
@@ -459,7 +548,7 @@ export struct SearchPage {
     this.playlistOffset = 0;
     this.playlistTotal = 0;
     this.playlistLoadingMore = false;
-    // @Watch 触发的数据源同步与这里显式同步双保险（aboutToAppear 同款口径）
+    // @SyncMonitor 触发的数据源同步与这里显式同步双保险（aboutToAppear 同款口径）
     this.syncAllListSources();
     // 列表归位 + 顺带校准自绘顶栏模糊层进度
     this.resetResultScroll();
@@ -474,6 +563,13 @@ export struct SearchPage {
     const p: SearchRouteParam | null = NavRouteParamReader.readSearchParam(NavStackHolder.stack);
     this.initialKeyword = p !== null ? p.keyword.trim() : '';
     this.initialSearchDone = false;
+    // 一镜到底入口（首页搜索框 / 标题栏搜索按钮）：记源组件 id + 圆角，
+    // push/pop 转场据此 morph（矩形转场时实时查询，见 longTakeRectVp）。
+    // 与 SearchRouteParam 互斥：带词入口读到 null 走普通横滑，行为不变。
+    const lt: SearchLongTakeParam | null = NavRouteParamReader.readLongTakeParam(NavStackHolder.stack);
+    this.longTakeSrcId = lt !== null ? lt.srcId : '';
+    this.longTakeRadiusVp = lt !== null ? lt.radiusVp : 0;
+    this.longTakeAnchorTop = lt !== null && lt.anchorTop;
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，
     // 挂载时 initializeModifier 补上），防「已滚过再进页」首帧缺模糊。
     this.syncTopBlurProgress();
@@ -564,7 +660,14 @@ export struct SearchPage {
     // 转场落定后按 id 再补一次 requestFocus（入口式搜索框的「进页即搜」承接）。
     this.focusFallbackTimer = setTimeout((): void => {
       this.focusFallbackTimer = -1;
-      this.getUIContext().getFocusController().requestFocus('searchSubPageInput');
+      // requestFocus 在节点不可聚焦（如转场/未挂载时 ancestor 不可聚焦）会抛
+      // 150002 异常，定时器回调里未捕获会直接触发进程退出（闪退）；兜底聚焦失败
+      // 不影响搜索功能，吞掉即可。
+      try {
+        this.getUIContext().getFocusController().requestFocus('searchSubPageInput');
+      } catch (e) {
+        console.warn(`[Search] focus fallback skipped: ${JSON.stringify(e)}`);
+      }
     }, SEARCH_FOCUS_FALLBACK_MS);
   }
 
@@ -581,16 +684,118 @@ export struct SearchPage {
   }
 
   /**
-   * 子页转场（customTransition 代理）：从右滑入 slow(400ms) EaseOut。
-   * · push 入场：先把页面挪到屏幕右侧外（'100%'），event 闭包内回到 '0%'，
-   *   系统按闭包内的状态变化生成 400ms EaseOut 过渡；
-   * · pop 出场（含侧滑返回手势触发的返回）：反向滑回右侧，与手势方向一致；
+   * 查询一镜到底源组件的当前窗口矩形（vp）：转场 delegate 里实时查
+   * （首页 NavBar 在本页之下常驻，首页滚动后返回也对齐最新位置）。
+   * 校验宽高有效且与窗口视口有交集（滚出视口 / 未挂载返回 null，
+   * 转场回退普通横滑）。⚠️ getRectangleById 返回值单位为 px，
+   * 统一经 px2vp 换算（换算只此一处，口径有变只改这里）。
+   */
+  private longTakeRectVp(): LongTakeRect | null {
+    if (this.longTakeSrcId.length === 0) {
+      return null;
+    }
+    if (this.windowWidthVp <= 0 || this.windowHeightVp <= 0) {
+      return null;
+    }
+    try {
+      const info: componentUtils.ComponentInfo =
+        this.getUIContext().getComponentUtils().getRectangleById(this.longTakeSrcId);
+      const rect: LongTakeRect = new LongTakeRect();
+      rect.x = this.getUIContext().px2vp(info.windowOffset.x);
+      rect.y = this.getUIContext().px2vp(info.windowOffset.y);
+      rect.w = this.getUIContext().px2vp(info.size.width);
+      rect.h = this.getUIContext().px2vp(info.size.height);
+      if (rect.w <= 0 || rect.h <= 0) {
+        return null;
+      }
+      // 与窗口视口无交集 = 源组件滚出视口 / 未挂载，morph 起止点不可见 → 回退横滑
+      if (rect.y + rect.h <= 0 || rect.y >= this.windowHeightVp) {
+        return null;
+      }
+      if (rect.x + rect.w <= 0 || rect.x >= this.windowWidthVp) {
+        return null;
+      }
+      return rect;
+    } catch (e) {
+      console.error(`[Search] longTakeRectVp failed: ${e instanceof Error ? e.message : JSON.stringify(e)}`);
+      return null;
+    }
+  }
+
+  /**
+   * 写入一镜到底 morph 态：页面缩至源组件矩形处（scale + 位移对齐中心
+   * + 源圆角）并透明 —— push 入场的起始态 / pop 出场的终态共用同一函数，
+   * 往返视觉严格镜像。translate.x 经 navTransX 以百分比承载
+   * （页面自身宽 = 窗口宽，百分比与 vp 等价换算），与横滑分支共用绑定。
+   */
+  private applyMorphStart(rect: LongTakeRect): void {
+    if (this.windowWidthVp <= 0 || this.windowHeightVp <= 0) {
+      return;
+    }
+    this.morphScaleX = rect.w / this.windowWidthVp;
+    this.morphScaleY = rect.h / this.windowHeightVp;
+    this.morphRadiusVp = this.longTakeRadiusVp;
+    if (this.longTakeAnchorTop) {
+      // 顶边锚定（搜索框入口，华为音乐式容器变换）：锚点取页面左上角 (0,0)，
+      // 缩放 + 平移后页面恰好覆盖源搜索框矩形且顶边对齐 —— 实色页面从
+      // 搜索框处向下展开；不透明（无渐显鬼影），源框被页面原位「替换」。
+      this.morphPivotXVp = 0;
+      this.morphPivotYVp = 0;
+      this.navTransX = `${rect.x * 100 / this.windowWidthVp}%`;
+      this.morphTyVp = rect.y;
+      this.morphOpacity = 1;
+      return;
+    }
+    // 中心锚定（标题栏圆形按钮入口）：锚点取页面中心，页面自源按钮矩形
+    // 中心向四周展开 + 渐显。
+    const txVp: number = (rect.x + rect.w / 2) - this.windowWidthVp / 2;
+    this.morphPivotXVp = this.windowWidthVp / 2;
+    this.morphPivotYVp = this.windowHeightVp / 2;
+    this.navTransX = `${txVp * 100 / this.windowWidthVp}%`;
+    this.morphTyVp = (rect.y + rect.h / 2) - this.windowHeightVp / 2;
+    this.morphOpacity = 0;
+  }
+
+  /** 写回 identity（全屏原位不透明）：morph 入场的终态 / 横滑路径的常态。锚点不回写（见 morphPivotXVp 注释）。 */
+  private applyMorphEnd(): void {
+    this.navTransX = '0%';
+    this.morphScaleX = 1;
+    this.morphScaleY = 1;
+    this.morphTyVp = 0;
+    this.morphRadiusVp = 0;
+    this.morphOpacity = 1;
+  }
+
+  /**
+   * 子页转场（customTransition 代理）：
+   * · push 入场（一镜到底）：首页搜索框 / 标题栏搜索按钮入口
+   *   （longTakeSrcId 非空且源组件可查）时，页面从源组件矩形处展开
+   *   （scale + 位移 + 圆角 + 渐显，400ms EaseOut），event 闭包写回
+   *   identity；源组件查不到（未挂载 / 滚出视口）回退普通横滑；
+   * · pop 出场（一镜到底，含侧滑返回手势）：反向收回源组件当前位置
+   *   并淡出（矩形 delegate 时实时重查）；查不到回退横滑；
+   * · 普通横滑：先把页面挪到屏幕右侧外（'100%'），event 闭包内回到
+   *   '0%'，系统按闭包内的状态变化生成 400ms EaseOut 过渡；
    * · 其余场景（本页被上层页覆盖 / 上层页返回后重新露出）返回 undefined，
    *   走系统默认转场。
    */
   private navTransitionDelegate(op: NavigationOperation,
     isEnter: boolean): Array<NavDestinationTransition> | undefined {
     if (op === NavigationOperation.PUSH && isEnter) {
+      const rect: LongTakeRect | null = this.longTakeRectVp();
+      if (rect !== null) {
+        this.applyMorphStart(rect);
+        const morphEnter: NavDestinationTransition = {
+          duration: NAV_TRANSITION_MS,
+          curve: Curve.EaseOut,
+          event: (): void => {
+            this.applyMorphEnd();
+          }
+        };
+        const morphTransitions: Array<NavDestinationTransition> = [morphEnter];
+        return morphTransitions;
+      }
+      this.applyMorphEnd();
       this.navTransX = '100%';
       const enter: NavDestinationTransition = {
         duration: NAV_TRANSITION_MS,
@@ -603,6 +808,18 @@ export struct SearchPage {
       return transitions;
     }
     if (op === NavigationOperation.POP && !isEnter) {
+      const rect: LongTakeRect | null = this.longTakeRectVp();
+      if (rect !== null) {
+        const morphExit: NavDestinationTransition = {
+          duration: NAV_TRANSITION_MS,
+          curve: Curve.EaseOut,
+          event: (): void => {
+            this.applyMorphStart(rect);
+          }
+        };
+        const morphTransitions: Array<NavDestinationTransition> = [morphExit];
+        return morphTransitions;
+      }
       const exit: NavDestinationTransition = {
         duration: NAV_TRANSITION_MS,
         curve: Curve.EaseOut,
@@ -696,8 +913,11 @@ export struct SearchPage {
    * UP / 歌单部分失败只记日志不打断：视频结果仍然可用，任一配角缺席不该以
    * 「搜索失败」的姿态打断用户（风控对三类接口的宽严程度不同）。
    */
-  private doSearch(): void {
-    const kw: string = this.keyword.trim();
+  private doSearch(keywordOverride?: string): void {
+    // 点历史/热搜词/带词入口时直接传词：@Computed keyword 的缓存要等下一帧
+    // 重渲染才刷新，同步读取仍是旧值（表现为首次点击弹「请输入搜索关键词」，
+    // 第二次点击才搜）。
+    const kw: string = (keywordOverride !== undefined ? keywordOverride : this.keyword).trim();
     if (!kw) {
       this.toast('请输入搜索关键词', 1500);
       return;
@@ -990,18 +1210,22 @@ export struct SearchPage {
         return;
       }
       this.searchPage = next;
-      // 按 id 去重后增量 push：翻页时 B 站可能把同一条挪位置，不去重会重复。
+      // 按 id 去重后增量追加：翻页时 B 站可能把同一条挪位置，不去重会重复。
+      // V2：@Local 数组 push 不保证触发 @SyncMonitor，此处依赖数据源 reload，
+      // 改整表重赋值（追加进新数组后一次性赋回）。
       const seen: Set<string> = new Set<string>();
       for (let i = 0; i < this.results.length; i++) {
         seen.add(this.results[i].id);
       }
+      const appended: Track[] = this.results;
       for (let i = 0; i < list.length; i++) {
         const t: Track = list[i];
         if (!seen.has(t.id)) {
           seen.add(t.id);
-          this.results.push(t);
+          appended.push(t);
         }
       }
+      this.results = appended;
       SearchStateHolder.save(kw, this.results);
       if (resp.numPages > 0) {
         this.searchTotalPages = resp.numPages;
@@ -1059,20 +1283,22 @@ export struct SearchPage {
         return;
       }
       this.userPage = next;
-      // 按 mid 去重后增量 push：翻页时 B 站可能把同一条挪位置，不去重会重复
-      // （push 触发 @Watch → userSource 整表 reload，LazyForEach 只重建可视区）。
+      // 按 mid 去重后增量追加：翻页时 B 站可能把同一条挪位置，不去重会重复
+      // （整表重赋值触发 @SyncMonitor → userSource 整表 reload，LazyForEach 只重建可视区）。
       const seen: Set<string> = new Set<string>();
       for (let i = 0; i < this.userResults.length; i++) {
         seen.add(String(this.userResults[i].mid));
       }
+      const appended: UserSearchResult[] = this.userResults;
       for (let i = 0; i < list.length; i++) {
         const u: UserSearchResult = list[i];
         const key: string = String(u.mid);
         if (!seen.has(key)) {
           seen.add(key);
-          this.userResults.push(u);
+          appended.push(u);
         }
       }
+      this.userResults = appended;
       if (resp.numPages > 0) {
         this.userTotalPages = resp.numPages;
       }
@@ -1126,19 +1352,21 @@ export struct SearchPage {
         this.playlistTotal = nextOffset;
         return;
       }
-      // 按 id 去重后增量 push（接口翻页偶发跨页重复；push 触发 @Watch →
+      // 按 id 去重后增量追加（接口翻页偶发跨页重复；整表重赋值触发 @SyncMonitor →
       // playlistSource 整表 reload，LazyForEach 只重建可视区）
       const seen: Set<string> = new Set<string>();
       for (let i = 0; i < this.playlistResults.length; i++) {
         seen.add(this.playlistResults[i].id);
       }
+      const appended: NeteasePlaylistSummary[] = this.playlistResults;
       for (let i = 0; i < r.playlists.length; i++) {
         const p: NeteasePlaylistSummary = r.playlists[i];
         if (!seen.has(p.id)) {
           seen.add(p.id);
-          this.playlistResults.push(p);
+          appended.push(p);
         }
       }
+      this.playlistResults = appended;
       this.playlistOffset = nextOffset + r.playlists.length;
       if (r.total > 0) {
         this.playlistTotal = r.total;
@@ -1336,7 +1564,7 @@ export struct SearchPage {
     // 大封面模式（外观设置「条目展示」）：视频结果配对成
     // 双列网格卡（TrackCard），竖屏 / 横屏均双列，交互契约与行内版一致
     // （整卡点击播/暂停、「⋯」菜单）；配对数据源复用 resultPairs
-    // （onListSourceChanged 无条件 sync，网格竖屏也是热的）。
+    // （onResultsChanged 无条件 sync，网格竖屏也是热的）。
     if (this.isGrid()) {
       LazyForEach(
         this.resultPairs,
@@ -1392,6 +1620,7 @@ export struct SearchPage {
               TrackItem({
                 track: pair.first,
                 entranceIndex: pIndex * 2,
+                inlineCard: this.isWide(),
                 onPlay: (tr: Track): void => {
                   // 先查后分流：多 P 合集跳合集详情页，单曲回落直接播放
                   //（utils/CollectionNavigator，viewCache 命中零开销）
@@ -1403,6 +1632,7 @@ export struct SearchPage {
                 TrackItem({
                   track: pair.second,
                   entranceIndex: pIndex * 2 + 1,
+                  inlineCard: this.isWide(),
                   onPlay: (tr: Track): void => {
                   // 先查后分流：多 P 合集跳合集详情页，单曲回落直接播放
                   //（utils/CollectionNavigator，viewCache 命中零开销）
@@ -1415,6 +1645,10 @@ export struct SearchPage {
               }
             }
             .width('100%')
+            .padding({
+              left: this.isWide() ? ITEM_WIDE_CARD_EDGE : 0,
+              right: this.isWide() ? ITEM_WIDE_CARD_EDGE : 0
+            })
           }
         },
         (pair: PairOf<Track>): string =>
@@ -1546,10 +1780,14 @@ export struct SearchPage {
         this.playlistSource,
         (p: NeteasePlaylistSummary): void => {
           ListItem() {
-            NeteasePlaylistRow({ summary: p })
+            if (this.isWide()) {
+              NeteasePlaylistWideCard({ summary: p })
+            } else {
+              NeteasePlaylistRow({ summary: p })
+            }
           }
         },
-        (p: NeteasePlaylistSummary): string => `pl_${p.id}`
+        (p: NeteasePlaylistSummary): string => `${this.isWide() ? 'plw_' : 'pl_'}${p.id}`
       )
       // 加载更多状态条（与视频 / UP 页签同款：常驻 + 固定高度，防 extent 抖动）
       ListItem() {
@@ -1929,8 +2167,18 @@ export struct SearchPage {
   }
 
   private useHistoryWord(word: string): void {
-    this.keyword = word;
-    this.doSearch();
+    this.applyKeyword(word);
+    this.doSearch(word);
+  }
+
+  /**
+   * 同步写入搜索词：AppStorage（持久化 + StoreSync 镜像）与 SearchUiState 域类
+   * 一起写 —— StoreSync 的 @Watch 是异步回调，只写 AppStorage 后立即 doSearch()
+   * 会读到旧 keyword（表现为弹「请输入搜索关键词」或搜上一个词）。
+   */
+  private applyKeyword(word: string): void {
+    AppStorage.setOrCreate(STORE_SEARCH_KEYWORD, word);
+    this.searchUi.searchKeyword = word;
   }
 
   private clearHistory(): void {
@@ -2097,7 +2345,7 @@ export struct SearchPage {
     this.toast(`已添加「${word}」`, 1400);
   }
 
-  /** 删除常用搜索词（编辑态点 ✕）：@State 数组 splice 即时刷新，落盘 fire-and-forget */
+  /** 删除常用搜索词（编辑态点 ✕）：@Local 数组 splice 即时刷新，落盘 fire-and-forget */
   private deleteCommonWord(word: string): void {
     const idx: number = this.commonWords.indexOf(word);
     if (idx < 0) {
@@ -2588,8 +2836,8 @@ export struct SearchPage {
           this.initialSearchDone = true;
           const kw: string = this.initialKeyword;
           this.initialKeyword = '';
-          this.keyword = kw;
-          this.doSearch();
+          this.applyKeyword(kw);
+          this.doSearch(kw);
         }
         console.info(`[Search] bind id=${this.pageId}`);
       })
@@ -2620,8 +2868,13 @@ export struct SearchPage {
     })
     // 滚动模糊（scrollEffectOpts）依赖 scroller 绑定：把本页列表交给 HDS 联动
     .bindToScrollable([this.listScroller])
-    // 子页转场：横移量由转场代理驱动（translate 是视觉变换，不改布局）
-    .translate({ x: this.navTransX })
+    // 子页转场：横移量由转场代理驱动（translate 是视觉变换，不改布局）；
+    // y 位移 / 缩放 / 圆角 / 透明度四态为一镜到底 morph 专用（普通横滑时
+    // 恒 identity：y=0 / scale=1 / radius=0 / opacity=1，视觉零影响）。
+    .translate({ x: this.navTransX, y: this.morphTyVp })
+    .scale({ x: this.morphScaleX, y: this.morphScaleY, centerX: this.morphPivotXVp, centerY: this.morphPivotYVp })
+    .borderRadius(this.morphRadiusVp)
+    .opacity(this.morphOpacity)
     .customTransition((op: NavigationOperation, isEnter: boolean): Array<NavDestinationTransition> | undefined => {
       return this.navTransitionDelegate(op, isEnter);
     })

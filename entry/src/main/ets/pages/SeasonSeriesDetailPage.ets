@@ -41,15 +41,9 @@ import { HdsNavDestination, BottomBuilderShowType } from '@kit.UIDesignKit';
 import { HdsTitleBarStyle } from '../utils/HdsTitleBarStyle';
 import { ButtonMaterialModifier, makeButtonMaterialModifier } from '../utils/HeaderBarMaterial';
 import { CustomContentDialog } from '@kit.ArkUI';
-import {
-  CONTENT_END_OFFSET,
-  STORE_SAFE_TOP,
-  STORE_SAFE_BOTTOM,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE,
-  STORE_THEME_ON
-} from '../common/Constants';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { CONTENT_END_OFFSET } from '../common/Constants';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
 import { TwoColumnLayout } from '../common/utils/TwoColumnList';
 import {
   NAV_TRANSITION_MS,
@@ -65,37 +59,53 @@ const RETRY_COOLDOWN_MS: number = 4000;
 /** 头部操作行（bottomBuilder）固定高：32vp 按钮 + 上下各 12vp 呼吸空间 */
 const ACTION_ROW_HEIGHT: number = 56;
 
-@Component
+@ComponentV2
 export struct SeasonSeriesDetailPage {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
   /** 'season'（B 站合集）/ 'series'（UP 主手动系列），决定条目分页接口 */
-  @State kind: string = 'season';
-  @State mid: string = '';
-  @State itemId: string = '';
-  @State headerTitle: string = '';
-  @State upName: string = '';
-  @State upMid: string = '';
-  @State tracks: Track[] = [];
-  @State loading: boolean = false;
-  @State loadingMore: boolean = false;
-  @State page: number = 1;
-  @State hasMore: boolean = false;
+  @Local kind: string = 'season';
+  @Local mid: string = '';
+  @Local itemId: string = '';
+  @Local headerTitle: string = '';
+  @Local upName: string = '';
+  @Local upMid: string = '';
+  @Local tracks: Track[] = [];
+  @Local loading: boolean = false;
+  @Local loadingMore: boolean = false;
+  @Local page: number = 1;
+  @Local hasMore: boolean = false;
   /** 服务端条目总数（page.total；0 = 未知，footer 文案降级） */
-  @State total: number = 0;
-  @State loadFailed: boolean = false;
-  @State failReason: string = '';
+  @Local total: number = 0;
+  @Local loadFailed: boolean = false;
+  @Local failReason: string = '';
   /** 重试冷却中：按钮禁用（真正的门在 retryLocked 成员，状态只是给用户看的） */
-  @State retryCooling: boolean = false;
+  @Local retryCooling: boolean = false;
   /** 「保存为歌单」对话框里的歌单名（打开时预填合集/系列标题） */
-  @State collectionName: string = '';
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Local collectionName: string = '';
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+  @Computed get themeOn(): string {
+    return this.theme.themeOn;
+  }
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
   /** 子页转场横移量：常驻 '0%'，转场代理按 push/pop 临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   private listScroller: Scroller = new Scroller();
   private topBlurUpdater: TopBlurProgressUpdater = new TopBlurProgressUpdater();

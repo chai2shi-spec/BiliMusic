@@ -33,7 +33,9 @@ import {
   PREF_LOGIN_USER,
   PREF_LOGIN_REFRESH_TOKEN,
   PREF_LOGIN_VERIFIED_AT,
-  PREF_LOGIN_ACCESS_TOKEN
+  PREF_LOGIN_ACCESS_TOKEN,
+  PREF_LAST_UPDATE_CHECK_AT,
+  PREF_LAST_PROMPTED_VERSION
 } from '../common/Constants';
 
 let preferences: dataPreferences.Preferences | null = null;
@@ -214,6 +216,7 @@ function getSettings(): AppSettings {
     audioMixEnabled: stored?.audioMixEnabled ?? DEFAULT_APP_SETTINGS.audioMixEnabled,
     fadeDurationMs: stored?.fadeDurationMs ?? DEFAULT_APP_SETTINGS.fadeDurationMs,
     openInBilibiliEnabled: stored?.openInBilibiliEnabled ?? DEFAULT_APP_SETTINGS.openInBilibiliEnabled,
+    openInPilinkEnabled: stored?.openInPilinkEnabled ?? DEFAULT_APP_SETTINGS.openInPilinkEnabled,
     sleepTimerEntryEnabled: stored?.sleepTimerEntryEnabled ?? DEFAULT_APP_SETTINGS.sleepTimerEntryEnabled,
     skipIntroEntryEnabled: stored?.skipIntroEntryEnabled ?? DEFAULT_APP_SETTINGS.skipIntroEntryEnabled,
     upSpaceEntryEnabled: stored?.upSpaceEntryEnabled ?? DEFAULT_APP_SETTINGS.upSpaceEntryEnabled,
@@ -235,9 +238,11 @@ function getSettings(): AppSettings {
       floatLyricEnabled: stored?.floatLyricEnabled ?? DEFAULT_APP_SETTINGS.floatLyricEnabled,
       floatLyricLocked: stored?.floatLyricLocked ?? DEFAULT_APP_SETTINGS.floatLyricLocked,
       floatLyricEntryEnabled: stored?.floatLyricEntryEnabled ?? DEFAULT_APP_SETTINGS.floatLyricEntryEnabled,
+      showHomeTab: stored?.showHomeTab ?? DEFAULT_APP_SETTINGS.showHomeTab,
       showDiaryTab: stored?.showDiaryTab ?? DEFAULT_APP_SETTINGS.showDiaryTab,
       showSettingsTab: stored?.showSettingsTab ?? DEFAULT_APP_SETTINGS.showSettingsTab,
       showHomeCards: stored?.showHomeCards ?? DEFAULT_APP_SETTINGS.showHomeCards,
+      liteMode: stored?.liteMode ?? DEFAULT_APP_SETTINGS.liteMode,
       fontScale: normalizeFontScale(stored?.fontScale)
     };
   }
@@ -278,6 +283,7 @@ function copyAppSettings(s: AppSettings): AppSettings {
     audioMixEnabled: s.audioMixEnabled,
     fadeDurationMs: s.fadeDurationMs,
     openInBilibiliEnabled: s.openInBilibiliEnabled,
+    openInPilinkEnabled: s.openInPilinkEnabled,
     sleepTimerEntryEnabled: s.sleepTimerEntryEnabled,
     skipIntroEntryEnabled: s.skipIntroEntryEnabled,
     upSpaceEntryEnabled: s.upSpaceEntryEnabled,
@@ -305,9 +311,11 @@ function copyAppSettings(s: AppSettings): AppSettings {
     floatLyricEnabled: s.floatLyricEnabled,
     floatLyricLocked: s.floatLyricLocked,
     floatLyricEntryEnabled: s.floatLyricEntryEnabled,
+    showHomeTab: s.showHomeTab,
     showDiaryTab: s.showDiaryTab,
     showSettingsTab: s.showSettingsTab,
     showHomeCards: s.showHomeCards,
+    liteMode: s.liteMode,
     fontScale: s.fontScale
   };
 }
@@ -492,6 +500,28 @@ async function setLoginAccessToken(token: string): Promise<void> {
   await setString(PREF_LOGIN_ACCESS_TOKEN, token);
 }
 
+// ===================== 应用内检查更新（AppUpdater） =====================
+
+/** 最近一次「自动检查更新」发起时刻（ms；0 = 从未检查过，AppUpdater 24h 节流依据） */
+function getLastUpdateCheckAt(): number {
+  const raw: string = getString(PREF_LAST_UPDATE_CHECK_AT, '0');
+  const n: number = Number(raw);
+  return Number.isNaN(n) || n < 0 ? 0 : n;
+}
+
+async function setLastUpdateCheckAt(ts: number): Promise<void> {
+  await setString(PREF_LAST_UPDATE_CHECK_AT, String(ts));
+}
+
+/** 最近一次已弹过更新弹窗的版本号（'' = 从未弹过；同版本自动弹窗只打扰一次） */
+function getLastPromptedVersion(): string {
+  return getString(PREF_LAST_PROMPTED_VERSION, '');
+}
+
+async function setLastPromptedVersion(version: string): Promise<void> {
+  await setString(PREF_LAST_PROMPTED_VERSION, version);
+}
+
 /** 命名空间导出：供 `import { AppPreferences }` 以对象方式调用。 */
 export const AppPreferences = {
   initPreferences,
@@ -528,5 +558,9 @@ export const AppPreferences = {
   getLoginVerifiedAt,
   setLoginVerifiedAt,
   getLoginAccessToken,
-  setLoginAccessToken
+  setLoginAccessToken,
+  getLastUpdateCheckAt,
+  setLastUpdateCheckAt,
+  getLastPromptedVersion,
+  setLastPromptedVersion
 };

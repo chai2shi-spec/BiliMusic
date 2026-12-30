@@ -28,7 +28,6 @@ import {
   detectNeteasePlaylistId,
   detectQqPlaylistId,
   detectShareShortLink,
-  emptyImportState,
   fetchNeteasePlaylist,
   fetchQqPlaylist,
   isExternalPlaylistLink,
@@ -52,13 +51,7 @@ import {
 import { HdsNavDestination } from '@kit.UIDesignKit';
 import { HdsTitleBarStyle } from '../utils/HdsTitleBarStyle';
 import {
-  CONTENT_END_OFFSET,
-  STORE_IMPORT_STATE,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_ON,
-  STORE_THEME_SURFACE
+  CONTENT_END_OFFSET
 } from '../common/Constants';
 import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { NAV_TRANSITION_MS, BUTTON_RADIUS_VP } from '../common/constants/InteractionConstants';
@@ -67,6 +60,9 @@ import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
 import { BarNarrowShell } from '../components/BarNarrowShell';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { PlaylistsBarState } from '../common/state/PlaylistsBarState';
 
 /**
  * 向导 5 态（方案 §5.2）。匹配中 / 报告的实际进度数据来自 importState，
@@ -91,40 +87,64 @@ function formatPlayCount(n: number): string {
   return `${n}`;
 }
 
-@Component
+@ComponentV2
 export struct PlaylistImportPage {
-  /** 导入任务快照（单例广播；本地态 pagePhase 与它的 phase 经 @Watch 对齐） */
-  @StorageLink(STORE_IMPORT_STATE) @Watch('onImportStateChanged') importState: ImportState = emptyImportState();
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  playlistsBar: PlaylistsBarState = PlaylistsBarState.instance();
+  /** 导入任务快照（单例广播；本地态 pagePhase 与它的 phase 经 @SyncMonitor 对齐） */
+  @Computed
+  get importState(): ImportState {
+    return this.playlistsBar.playlistImportState;
+  }
   /** 主题色运行时值 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed
+  get themeOn(): string {
+    return this.theme.themeOn;
+  }
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
   /** 状态栏 / 底部安全区高度（vp） */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
 
   /** 页面当前步骤（见 PagePhase） */
-  @State pagePhase: PagePhase = PagePhase.INPUT;
+  @Local pagePhase: PagePhase = PagePhase.INPUT;
   /** 输入态：粘贴的原文 */
-  @State inputText: string = '';
+  @Local inputText: string = '';
   /** 输入态：识别中（直连拉取 / 文本解析进行中，按钮禁用） */
-  @State recognizing: boolean = false;
+  @Local recognizing: boolean = false;
   /** 识别结果（预览态展示、开始匹配的输入） */
-  @State external: ExternalPlaylist | null = null;
+  @Local external: ExternalPlaylist | null = null;
   /** 超出单歌单 PLAYLIST_MAX_ITEMS 上限被截断 */
-  @State truncated: boolean = false;
+  @Local truncated: boolean = false;
   /** 报告态：歌单名输入框（默认名来自识别结果或「导入歌单 MM-DD」） */
-  @State playlistName: string = '';
+  @Local playlistName: string = '';
   /** 复核态：当前处理到的复核队列下标 */
-  @State reviewIndex: number = 0;
+  @Local reviewIndex: number = 0;
   /** 复核态：当前条目快照（从 importState.items 取，手动搜索后重取） */
-  @State reviewItem: ImportItem | null = null;
+  @Local reviewItem: ImportItem | null = null;
   /** 复核态：手动搜索关键词 */
-  @State manualKeyword: string = '';
+  @Local manualKeyword: string = '';
   /** 复核态：手动搜索进行中 */
-  @State manualSearching: boolean = false;
+  @Local manualSearching: boolean = false;
   /** 复核队列（items 下标，弱匹配 + 未找到，进入复核时重建） */
   private reviewQueue: number[] = [];
   /** 列表滚动控制器 */
@@ -145,7 +165,7 @@ export struct PlaylistImportPage {
   /** 主按钮沉浸光感材质修饰器：26+ 生效，低版本 no-op 显实色兜底 */
   private buttonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
   /** 子页转场横移量：常驻 '0%'，转场代理按 push/pop 临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，
@@ -165,7 +185,8 @@ export struct PlaylistImportPage {
   }
 
   /** 任务阶段翻转（匹配中 → 报告）时把页面从匹配态切到报告态 */
-  private onImportStateChanged(): void {
+  @SyncMonitor('importState')
+  onImportStateChanged(m: IMonitor): void {
     if (this.pagePhase === PagePhase.MATCHING && this.importState.phase !== ImportPhase.MATCHING) {
       this.pagePhase = PagePhase.REPORT;
       this.initReportDefaults();

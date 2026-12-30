@@ -35,7 +35,6 @@ import {
 import { MusicPlayer } from '../player/MusicPlayer';
 import {
   CONTENT_END_OFFSET,
-  STORE_CURRENT_TRACK,
   STORE_DL_BAR_ALL_SELECTED,
   STORE_DL_BAR_CAN_RETRY,
   STORE_DL_BAR_HAS_TASKS,
@@ -43,18 +42,12 @@ import {
   STORE_DL_BAR_QUEUE_PAUSED,
   STORE_DL_BAR_SELECTING,
   STORE_DL_BAR_SELECTED_COUNT,
-  STORE_DOWNLOAD_PAUSED,
-  STORE_DOWNLOAD_TASKS,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_DEEP,
-  STORE_THEME_SURFACE,
-  STORE_WINDOW_WIDTH_VP,
-  STORE_WINDOW_HEIGHT_VP,
   formatTrackQuality
 } from '../common/Constants';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { DownloadsState } from '../common/state/DownloadsState';
+import { PlayerState } from '../common/state/PlayerState';
 import {
   RowOf,
   makeRows,
@@ -84,7 +77,7 @@ import * as BilibiliApi from '../api/BilibiliApi';
 import { NavStackHolder } from '../service/NavStackHolder';
 import { UpSpaceRouteParam, CollectionDetailRouteParam } from '../service/NavRouteParams';
 import { LibraryStore } from '../service/LibraryStore';
-import { startThirdPartyTranscribe } from '../service/asr/AsrTranscribeCoordinator';
+import { AsrTranscribeOutcome, startThirdPartyTranscribe } from '../service/asr/AsrTranscribeCoordinator';
 import { hasReadyAsrEngine, currentEngineLabel } from '../service/asr/AsrEngineRegistry';
 import { STORE_TRANSCRIBE_RUNNING } from '../common/Constants';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
@@ -161,31 +154,57 @@ interface GroupCounts {
   failed: number;
 }
 
-@Component
+@ComponentV2
 export struct DownloadsPage {
-  @StorageLink(STORE_DOWNLOAD_TASKS) @Watch('onTasksSnapshot') tasks: DownloadTask[] = [];
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  downloads: DownloadsState = DownloadsState.instance();
+  playerState: PlayerState = PlayerState.instance();
+
+  /**
+   * 下载任务表（5Hz 快照，@Computed 只读镜像 DownloadsState.downloadTasks）：
+   * DownloadManager 持有内存态任务表，插入 / 进度 / 完成 / 失败都会推一份新快照，
+   * 因此无需轮询，也不必重启才看得到状态。@SyncMonitor('tasks') 落地每份快照。
+   */
+  @Computed get tasks(): DownloadTask[] {
+    return this.downloads.downloadTasks;
+  }
   /** 主题色运行时值：删除确认弹层与全选 Checkbox 跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
   /** 主题色运行时值：标题行 ⋮ 钮浅底 / 下载中状态徽章底 / 空态引导卡序号圆点跟随切色刷新 */
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
+  @Computed get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时下载组两列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /**
    * 窗口宽（vp，Index 常驻回写）：平板横屏按它反推下载组列数。
-   * ForEach 路径无需 @Watch——@StorageProp 变化直接触发 build 重跑。
+   * ForEach 路径无需 @SyncMonitor——@Computed 变化直接触发 build 重跑。
    */
-  @StorageProp(STORE_WINDOW_WIDTH_VP) windowWidthVp: number = 0;
+  @Computed get windowWidthVp(): number {
+    return this.layout.windowWidthVp;
+  }
 
   /**
    * 窗口高（vp，Index 常驻回写）：弹窗正文列表的高度上限在矮窗口
    * （Pura X 折叠外屏 326×326 等）按窗口高 90% 收口防截断，
    * 见 dialogBodyMaxHeightVp。
    */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
+  @Computed get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
 
   /** 下载组行数：非两列态 1；两列激活 clamp(floor((w-32)/400), 2, 4) */
   private listCols(): number {
@@ -207,18 +226,26 @@ export struct DownloadsPage {
     }
     return key;
   }
-  /** 队列级暂停状态：单条任务的 PAUSED 只说明它自己停了，这里表示整条队列都不动了 */
-  @StorageLink(STORE_DOWNLOAD_PAUSED) queuePaused: boolean = false;
+  /** 队列级暂停状态（@Computed 只读镜像 DownloadsState.downloadPaused）：单条任务的 PAUSED 只说明它自己停了，这里表示整条队列都不动了 */
+  @Computed get queuePaused(): boolean {
+    return this.downloads.downloadPaused;
+  }
   /** 底部安全区高度（vp）：根容器不再统一避让，列表末尾让位要自己叠上这一份 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /**
    * 状态栏高度（vp）：根 HdsNavigation 标题栏的材质从 y=0 铺起覆盖状态栏
    * （avoidLayoutSafeArea 覆盖式渲染）；本页内容避让是常量表达式（无 onAreaChange
    * 实测），需显式 +safeTop。
    */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
-  /** 正在播放的曲目：play() 判定点击是否当前曲目（切换播放/暂停） */
-  @StorageLink(STORE_CURRENT_TRACK) currentTrack: Track | null = null;
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
+  /** 正在播放的曲目（@Computed 只读镜像 PlayerState.currentTrack）：play() 判定点击是否当前曲目（切换播放/暂停） */
+  @Computed get currentTrack(): Track | null {
+    return this.playerState.currentTrack;
+  }
 
   /**
    * 列表滚动控制器：List 挂本页私有实例，HdsNavDestination 的
@@ -230,41 +257,44 @@ export struct DownloadsPage {
     * ControlBar 字色派生缓存：「全部暂停 / 全部开始」的可用状态每份快照算一次，
    * 避免镜像动画期间每帧对全任务表重求值。
    * canResume 里的 queuePaused 部分刻意**不**并入缓存 —— queuePaused 是
-   * @StorageLink，它自身变化就能驱动重渲染，绑定处写 `queuePaused || queueHasPaused`
+   * @Computed，它自身变化就能驱动重渲染，绑定处写 `queuePaused || queueHasPaused`
    * 保证「全部暂停」按下立即点亮「全部开始」。
    */
-  @State queueHasActive: boolean = false;
-  @State queueHasPaused: boolean = false;
+  @Local queueHasActive: boolean = false;
+  @Local queueHasPaused: boolean = false;
 
   /**
-   * 多选模式开关：根栏「选择/完成」按钮（components/DownloadsTabBar.ets）
-   * 要读它 —— 直接挂 AppStorage 单向镜像给根栏。
+   * 多选模式开关（V2：@Computed 只读镜像 DownloadsState.dlBarSelecting）：
+   * 根栏「选择/完成」按钮（components/DownloadsTabBar.ets）经 AppStorage 订阅；
+   * 本页回写一律走 AppStorage.setOrCreate（StoreSync 自动镜像回域类）。
    */
-  @StorageLink(STORE_DL_BAR_SELECTING) selecting: boolean = false;
+  @Computed get selecting(): boolean {
+    return this.downloads.dlBarSelecting;
+  }
   /**
-   * 已选中的任务 id。刻意用数组而不是 Set —— @State 感知不到 Set 的内容变化。
-   * @Watch 同步顶栏派生镜像（选中数 / 全选态 / 可重试态），根栏工具条据此刷新。
+   * 已选中的任务 id。刻意用数组而不是 Set —— @Local 感知不到 Set 的内容变化。
+   * @SyncMonitor 同步顶栏派生镜像（选中数 / 全选态 / 可重试态），根栏工具条据此刷新。
    */
-  @State @Watch('syncBarState') selectedIds: string[] = [];
+  @Local selectedIds: string[] = [];
 
   /** 子页转场的横移量（相对页面自身宽度）：常驻 '0%'，转场代理按 push/pop 方向临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
   /** 已展开的合集分组键（bvid）。默认收起：列表里一个合集只占一行，点开才铺开分 P */
-  @State expandedGroups: string[] = [];
+  @Local expandedGroups: string[] = [];
   /**
    * 分组视图缓存：buildGroups 是全量重算（Map 归组 + 两次排序），写在 ForEach 参数里
    * 会在每次重渲染时执行，因此只在 tasks 快照到达时重算一次（onTasksSnapshot），
    * 镜像动画（animPercent 等）驱动的每帧重渲染直接复用这份缓存。
    */
-  @State groups: DownloadGroup[] = [];
+  @Local groups: DownloadGroup[] = [];
   /**
    * 用户拖动后的组键顺序（下载优先级排序的页面侧存储）。
    * 空数组 = 自动模式（快照默认「新在前」排序）；首次拖动后非空，
    * buildGroups 改为：不在序列中的新组按默认序置顶，其余按本序列排。
    * 每次重算后从最终结果回写（陈旧键自愈、新组吸收进序列）。
    * 刻意不落库：顺序随进程退出丢失，与「队列不落库」边界一致。
-   * 普通 @State 之外的字段即可：只在 onGroupMove 写、buildGroups 读，
-   * UI 由 @State groups 驱动，本字段自身无需触发渲染。
+   * 普通 @Local 之外的字段即可：只在 onGroupMove 写、buildGroups 读，
+   * UI 由 @Local groups 驱动，本字段自身无需触发渲染。
    */
   private manualGroupOrder: string[] = [];
 
@@ -275,36 +305,36 @@ export struct DownloadsPage {
    * 刻意用稳定 id（任务 id / 合集 bvid）而不是 rowKey —— rowKey 编入了
    * 进度档位，下载中每秒都在变，按住期间 key 漂移会让缩放中途弹回 1.0。
    */
-  @State pressedKey: string = '';
+  @Local pressedKey: string = '';
   /** 重试请求进行中：防止连点重复发（重试是「删旧记录 + 重新入队」，重复发会互相踩） */
-  @State retrying: boolean = false;
+  @Local retrying: boolean = false;
   /**
    * 文件丢失（被第三方从文件管理器删除/移动）的任务 id 集：
    * 丢失行显示「文件已丢失」+ 重下入口；仅下载页可见时检测。
    * 刻意用 Set 但每次变更**重建新 Set 整体赋值** —— @State 感知不到 Set 内部变更。
    */
-  @State lostFileTaskIds: Set<string> = new Set<string>();
+  @Local lostFileTaskIds: Set<string> = new Set<string>();
   /** 上次快照已 stat 过的 completed id（增量检测：每份快照只 stat 新完成的） */
   private knownCompletedIds: Set<string> = new Set<string>();
   /** 重下请求进行中：防止连点重复发（重下同 retryTasks 是「删旧记录 + 重新入队」） */
-  @State redownloading: boolean = false;
+  @Local redownloading: boolean = false;
   /**
    * 标题统计副行文案（「23 首 · 1.24 GB · 2 个下载中」；空串 = 无任务不渲染）。
    * ⚠️ 由 recomputeDlSubtitle 在每份快照内**算好后赋值**（值没变不赋值）——
-   * 绝不能在 dlBar() 里直读 this.tasks 做 reduce，tasks 是 5Hz 快照 @StorageLink，
+   * 绝不能在 dlBar() 里直读 this.tasks 做 reduce，tasks 是 5Hz 快照 @Computed 镜像，
    * 那会让标题行每 200ms 重算一次（§9.2 红线）。
    */
-  @State dlSubtitleText: string = '';
+  @Local dlSubtitleText: string = '';
   /** 常规态 ⋮（下载设置）菜单开关（isShow 态驱动 bindMenu；onDisappear 复位） */
-  @State moreMenuOpen: boolean = false;
+  @Local moreMenuOpen: boolean = false;
   /** 标题行 ⋮（下载设置）按钮材质：按压态与 DownloadsTabBar 各钮同款 */
   private barButtonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
   /** 本实例在 dlPageInstanceSeq 里的序号：静态回调解绑的归属校验用 */
   private instanceId: number = 0;
 
   // ── 「加入歌单」弹窗（官方 CustomContentDialog，多曲支持） ──
-  @State playlistOptions: Playlist[] = [];
-  @State pickerTracks: Track[] = [];
+  @Local playlistOptions: Playlist[] = [];
+  @Local pickerTracks: Track[] = [];
   /**
    * 「加入歌单」弹窗 controller：官方 CustomContentDialog 标准对话框
    * （默认遮罩 + 官方按钮槽，替代原根 Stack 内自绘弹层）。标题/按钮为
@@ -331,16 +361,16 @@ export struct DownloadsPage {
    * 串行下载队列同时最多一条在传，单任务镜像 + 单分组镜像即可覆盖。
    */
   /** 镜像接管的在传任务 id（空串 = 无在传任务，全部行回落到冻结快照渲染） */
-  @State animTaskId: string = '';
+  @Local animTaskId: string = '';
   /** 0~100 连续浮点（不取整：进度条交给 animateTo 插值，文案展示处再取整） */
-  @State animPercent: number = 0;
-  @State animSpeed: number = 0;
-  @State animBytes: number = 0;
+  @Local animPercent: number = 0;
+  @Local animSpeed: number = 0;
+  @Local animBytes: number = 0;
   /** 镜像接管的分组键（bvid）；分组聚合进度/速度同理 */
-  @State animGroupKey: string = '';
+  @Local animGroupKey: string = '';
   /** -1 = 分组总大小未知（界面据此显示不确定进度环） */
-  @State animGroupPercent: number = -1;
-  @State animGroupSpeed: number = 0;
+  @Local animGroupPercent: number = -1;
+  @Local animGroupSpeed: number = 0;
 
   /**
    * 快照到达：把在传任务（及其所在分组）的目标值用 fast(150ms) Linear animateTo
@@ -353,7 +383,8 @@ export struct DownloadsPage {
    * 快照到达：直接落地（本页是 NavDestination 二级页，弹即销毁，无需 Tab 门控；
    * 被 CollectionDetail 等更深层页短暂盖住的窗口期照算，成本可接受）。
    */
-  private onTasksSnapshot(): void {
+  @SyncMonitor('tasks')
+  onTasksSnapshot(m: IMonitor): void {
     this.applyTasksSnapshot();
   }
 
@@ -363,7 +394,7 @@ export struct DownloadsPage {
   private applyTasksSnapshot(): void {
     // 选区剪枝：重试走「删旧任务 + 建新任务」，selectedIds
     // 里的旧 id 无人清理 → 选中计数虚高、「全选」误判为已全选、删除选中空转。
-    // 每份快照对照当前任务表过滤一次死 id（@Watch syncBarState 同步顶栏镜像）。
+      // 每份快照对照当前任务表过滤一次死 id（@SyncMonitor(selectedIds) 联动 syncBarState 同步顶栏镜像）。
     if (this.selectedIds.length > 0) {
       const aliveIds: Set<string> = new Set<string>();
       for (let i = 0; i < this.tasks.length; i++) {
@@ -523,7 +554,7 @@ export struct DownloadsPage {
    * 顶栏派生镜像唯一写入口：把根栏渲染所需的派生状态
    * （有无任务 / 全选态）推到 AppStorage，根栏侧组件
    * （components/DownloadsTabBar.ets）@StorageProp 订阅。
-   * 触发点：selectedIds @Watch + applyTasksSnapshot（tasks 每份快照）+ aboutToAppear 初值。
+   * 触发点：selectedIds @SyncMonitor + applyTasksSnapshot（tasks 每份快照）+ aboutToAppear 初值。
    */
   private syncBarState(): void {
     AppStorage.setOrCreate(STORE_DL_BAR_HAS_TASKS, this.tasks.length > 0);
@@ -538,6 +569,12 @@ export struct DownloadsPage {
       }
     }
     AppStorage.setOrCreate(STORE_DL_BAR_CAN_RETRY, canRetry);
+  }
+
+  /** 选区变化：联动顶栏派生镜像（对齐 V1 selectedIds @Watch 联动） */
+  @SyncMonitor('selectedIds')
+  onSelectedIdsChanged(m: IMonitor): void {
+    this.syncBarState();
   }
 
   /**
@@ -644,12 +681,12 @@ export struct DownloadsPage {
     TabScrollerHolder.dlPauseAll = (): void => {
       this.pauseAll();
     };
-    // @StorageLink 从 AppStorage 的初始同步不算「变化」，@Watch 不会为它触发：
-    // DownloadManager 可能早在别的 Tab 就推过快照，这里必须补一次分组缓存初始化。
+    // @SyncMonitor 不响应初始化：DownloadManager 可能早在别的 Tab 就推过快照，
+    // 镜像在挂载前已就位，这里必须补一次分组缓存初始化。
     this.rebuildGroups();
     // ControlBar 派生缓存同理（与分组缓存同一次初始化）
     this.refreshQueueFlags();
-    // 标题统计副行初值同理（@StorageLink 初值同步不算变化，快照 @Watch 不会触发）
+    // 标题统计副行初值同理（@SyncMonitor 不响应初始化，快照镜像不触发回调）
     this.recomputeDlSubtitle();
     // 顶栏镜像初值同理（根栏可能在页面 aboutToAppear 前就已渲染）
     this.syncBarState();
@@ -658,7 +695,7 @@ export struct DownloadsPage {
       console.error(`load downloads failed: ${JSON.stringify(e)}`);
     });
     // 文件丢失全量 sweep：首屏一次；
-    // ensureLoaded 之前到达的快照已由 @StorageLink 初值同步进 tasks，这里能查到；
+    // ensureLoaded 之前到达的快照已由镜像同步进 tasks，这里能查到；
     // 之后到达的快照走 applyTasksSnapshot 里的增量检测。
     this.detectLostFiles().catch((e: Error): void => {
       console.error(`detect lost files failed: ${e.message}`);
@@ -786,7 +823,7 @@ export struct DownloadsPage {
    *   · bucket：**仅未被镜像接管的下载行**编入 5% 分桶兜底；镜像行若也编入，
    *     每 5% 一次的重建会把进度条打回目标值，animateTo 就断了。
    * 选择模式（selecting / 选中态）刻意不进 key：多选进出要对保留节点做
-   * 槽位展开动画（见 TaskRow），选中 ✓ 由保留节点读 @State selectedIds 局部刷新。
+   * 槽位展开动画（见 TaskRow），选中 ✓ 由保留节点读 @Local selectedIds 局部刷新。
    */
   private rowKey(t: DownloadTask): string {
     const tracked: boolean = this.animTaskId === t.id && t.status === DownloadStatus.DOWNLOADING;
@@ -1448,7 +1485,11 @@ export struct DownloadsPage {
         + '结果作为草稿，请用「编辑歌词」修正。首次加载模型需几秒，期间请保持应用在前台。',
       confirmText: '开始转写',
       onConfirm: (): void => {
-        void startThirdPartyTranscribe(this.toMenuTrack(t));
+        void startThirdPartyTranscribe(this.toMenuTrack(t)).then((o: AsrTranscribeOutcome): void => {
+          if (!o.ok && !o.cancelled) {
+            this.toast(o.message, 2400);
+          }
+        });
       }
     });
   }
@@ -1747,12 +1788,12 @@ export struct DownloadsPage {
       console.error(`remove downloads failed: ${JSON.stringify(e)}`);
     });
     this.selectedIds = [];
-    this.selecting = false;
+    AppStorage.setOrCreate(STORE_DL_BAR_SELECTING, false);
     this.toast(`已删除 ${ids.length} 个任务`, 1200);
   }
 
   private toggleSelecting(): void {
-    this.selecting = !this.selecting;
+    AppStorage.setOrCreate(STORE_DL_BAR_SELECTING, !this.selecting);
     this.selectedIds = [];
   }
 
@@ -1913,7 +1954,7 @@ export struct DownloadsPage {
       Column() {
         Row() {
           // 正在播放标记：主题色波形图标（QueueSheet 同款语言）；细粒度刷新
-          //（保留节点读 currentTrack @StorageLink，不编入 rowKey —— 编入会打断下载进度镜像动画）
+          //（保留节点读 currentTrack @Computed，不编入 rowKey —— 编入会打断下载进度镜像动画）
           if (this.isCurrent(t)) {
             SymbolGlyph($r('sys.symbol.waveform'))
               .fontSize(14)
@@ -2699,7 +2740,7 @@ export struct DownloadsPage {
     // 否则走 handleSubPageBackPress（播放页 overlay 收起拦截，详见 utils/SubPageBackPress）
     .onBackPressed((): boolean => {
       if (this.selecting) {
-        this.selecting = false;
+        AppStorage.setOrCreate(STORE_DL_BAR_SELECTING, false);
         this.selectedIds = [];
         return true;
       }

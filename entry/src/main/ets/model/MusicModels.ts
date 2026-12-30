@@ -193,6 +193,17 @@ export interface Track {
   isLive?: boolean;
   /** 直播间房间号（isLive=true 时有效），恢复 / 重取流按它重新解析 */
   roomId?: number;
+  /**
+   * B 站「音频区」作品标记：true = 条目来自 `m.bilibili.com/audio/au{id}` 这类
+   * 独立音频投稿（非视频稿件），bvid/aid/cid 恒为空，播放走音频区
+   * `music-service-c/web/url` 下发的 m4a/flac 直链（约 3 小时时效，
+   * 重播 / 中断恢复按 auId 重新取链，绝不缓存进 sourceCache）。
+   * slimTrack 必须保留：队列快照 / 最近播放恢复后，音频区条目仍靠
+   * auId + isAudioArea 走重取流链路（否则会被当 bvid='' 的坏点播条目）。
+   */
+  isAudioArea?: boolean;
+  /** 音频区作品 id（isAudioArea=true 时有效，纯数字串，不含 au 前缀） */
+  auId?: string;
 }
 
 export function buildTrack(partial: Partial<Track>): Track {
@@ -228,7 +239,11 @@ export function buildTrack(partial: Partial<Track>): Track {
     // 直播条目标记与房间号（可缺）：undefined 不参与 JSON.stringify；
     // slimTrack / 播放内核据此走直播专用链路
     isLive: partial.isLive,
-    roomId: partial.roomId
+    roomId: partial.roomId,
+    // 音频区标记与作品 id（可缺）：undefined 不参与 JSON.stringify；
+    // 播放内核据此走音频区（music-service-c）专用取流链路
+    isAudioArea: partial.isAudioArea,
+    auId: partial.auId
   };
 }
 
@@ -258,6 +273,10 @@ export function sanitizePersistedTrack(track: Track): Track {
   // 直播条目仍需按它们走直播重取流链路
   fixed.isLive = track.isLive;
   fixed.roomId = track.roomId;
+  // 音频区标记与作品 id（可选字段，buildTrack 不覆盖）：队列快照恢复后
+  // 音频区条目仍需按它们走重取流链路
+  fixed.isAudioArea = track.isAudioArea;
+  fixed.auId = track.auId;
   return fixed;
 }
 
@@ -335,7 +354,12 @@ export function slimTrack(track: Track): Track {
     // 队列快照 / 最近播放恢复后，直播条目仍按 roomId 重新取流，
     // 丢字段会被当 bvid='' 的坏点播条目、播放直接失败。
     isLive: track.isLive,
-    roomId: track.roomId
+    roomId: track.roomId,
+    // 音频区标记与作品 id 同理要保留（合计约 25 字节/条，仅音频区条目携带）：
+    // 队列快照 / 最近播放恢复后，音频区条目仍按 auId 重新取流，
+    // 丢字段同样会被当 bvid='' 的坏点播条目、播放直接失败。
+    isAudioArea: track.isAudioArea,
+    auId: track.auId
     // 刻意不带 category / rcmdReason / likeCount：首页筛选元数据只在内存与
     // 首页缓存文件（HomeFeedCacheStore，走整表 JSON 无 8192 预算）里存活，
     // 歌单 / 最近播放 / 队列快照等落盘场景用不上，带了白涨字节预算。
@@ -415,6 +439,8 @@ export const PLAYER_COVER_STYLE_SQUARE: string = 'square';
 
 /** 条目展示（AppSettings.itemDisplayStyle）：长条 —— 小封面 + 长标题行（默认，现状） */
 export const ITEM_DISPLAY_LIST: string = 'list';
+/** 条目展示（AppSettings.itemDisplayStyle）：16:9长条 —— PiLink 同款长条卡片（左 16:9 全出血封面 + 卡片底） */
+export const ITEM_DISPLAY_WIDE: string = 'wide';
 /** 条目展示（AppSettings.itemDisplayStyle）：大封面 —— 双列网格、大封面 + 小字标题 */
 export const ITEM_DISPLAY_GRID: string = 'grid';
 
@@ -455,6 +481,8 @@ export const PLAYER_FUNC_SKIP: string = 'skipIntro';
 export const PLAYER_FUNC_SLEEP: string = 'sleepTimer';
 /** 在 B 站打开原视频（开关入口：AppSettings.openInBilibiliEnabled） */
 export const PLAYER_FUNC_BILI: string = 'openInBili';
+/** 在 PiLink 打开原视频（开关入口：AppSettings.openInPilinkEnabled，包名 com.chai.Pilink） */
+export const PLAYER_FUNC_PILINK: string = 'openInPilink';
 /** 进入 UP 主页（开关入口：AppSettings.upSpaceEntryEnabled） */
 export const PLAYER_FUNC_UP_SPACE: string = 'upSpace';
 /** 单曲音量（开关入口：AppSettings.trackVolumeEntryEnabled；需有当前曲） */
@@ -493,6 +521,7 @@ export const DEFAULT_FUNC_ITEM_ORDER: string[] = [
   PLAYER_FUNC_SKIP,
   PLAYER_FUNC_SLEEP,
   PLAYER_FUNC_BILI,
+  PLAYER_FUNC_PILINK,
   PLAYER_FUNC_UP_SPACE,
   PLAYER_FUNC_VOLUME,
   PLAYER_FUNC_CHAPTERS,
@@ -553,6 +582,8 @@ export interface AppSettings {
   fadeDurationMs: number;
   /** 在 B 站打开原视频（设置 → 播放；默认开）：开启后播放页功能行出现跳转 B 站客户端入口 */
   openInBilibiliEnabled: boolean;
+  /** 在 PiLink 打开原视频（设置 → 播放；默认开）：开启后播放页功能行出现跳转 PiLink（com.chai.Pilink）入口 */
+  openInPilinkEnabled: boolean;
   /** 定时停止入口（设置 → 播放；默认关）：开启后播放页功能行出现定时停止快捷入口（图标 / 倒计时） */
   sleepTimerEntryEnabled: boolean;
   /**
@@ -674,6 +705,11 @@ export interface AppSettings {
    */
    floatLyricEntryEnabled: boolean;
   /**
+   * 首页页签显隐（设置 → 外观；默认开）：关闭后底部导航不渲染首页页签，
+   * 歌单页恒保留，其余页签按顺序前移。运行时镜像 STORE_SHOW_HOME_TAB。
+   */
+  showHomeTab: boolean;
+  /**
    * 拾音页签显隐（设置 → 外观；默认开）：关闭后底部导航不渲染拾音页签
    * （Index 按 AppStorage 镜像条件渲染 TabContent），听歌记录照常采集，
    * 重新打开即恢复完整数据展示。运行时镜像 STORE_SHOW_DIARY_TAB。
@@ -699,6 +735,12 @@ export interface AppSettings {
    * 维护、重新打开即恢复。运行时镜像 STORE_SHOW_HOME_CARDS。
    */
   showHomeCards: boolean;
+  /**
+   * 精简模式（设置 → 外观「底部导航与迷你栏」；默认关）：开启后隐藏全部底部
+   * 页签，只保留歌单页与二级页，底部迷你栏常驻展开（复用二级页悬浮栏）。
+   * 运行时镜像 STORE_LITE_MODE。
+   */
+  liteMode: boolean;
 }
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -726,6 +768,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   audioMixEnabled: false,
   fadeDurationMs: 0,
   openInBilibiliEnabled: true,
+  openInPilinkEnabled: true,
   sleepTimerEntryEnabled: false,
   skipIntroEntryEnabled: false,
   upSpaceEntryEnabled: false,
@@ -747,10 +790,12 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   floatLyricEnabled: false,
   floatLyricLocked: false,
   floatLyricEntryEnabled: true,
+  showHomeTab: true,
   showDiaryTab: true,
   showSettingsTab: true,
   fontScale: 1.0,
-  showHomeCards: true
+  showHomeCards: true,
+  liteMode: false
 };
 
 /** 播放倍速档位（与 media.PlaybackSpeed 枚举成员一一对应） */
@@ -796,7 +841,13 @@ export function coverStyleLabelOf(style: string): string {
 
 /** 条目展示显示标签（设置页后缀 / toast 用；未知值回落「长条」） */
 export function itemDisplayLabelOf(style: string): string {
-  return style === ITEM_DISPLAY_GRID ? '大封面' : '长条';
+  if (style === ITEM_DISPLAY_GRID) {
+    return '大封面';
+  }
+  if (style === ITEM_DISPLAY_WIDE) {
+    return '16:9长条';
+  }
+  return '长条';
 }
 
 /** 沉浸光感材质档位显示标签（设置页后缀 / toast 用；未知值回落默认档标签「精美」） */

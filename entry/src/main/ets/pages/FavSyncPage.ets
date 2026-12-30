@@ -50,16 +50,8 @@ import {
 import { HdsNavDestination, BottomBuilderShowType } from '@kit.UIDesignKit';
 import { HdsTitleBarStyle } from '../utils/HdsTitleBarStyle';
 import {
-  CONTENT_END_OFFSET,
-  STORE_LOGIN_REV,
-  STORE_FAV_SYNC_REV,
-  STORE_SAFE_BOTTOM,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE,
-  STORE_THEME_ON
+  CONTENT_END_OFFSET
 } from '../common/Constants';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import {
   TWO_COL_GAP_VP,
   TwoColumnLayout
@@ -69,6 +61,9 @@ import { NavTitleRow } from '../components/NavTitleRow';
 import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { SignalsState } from '../common/state/SignalsState';
 
 /** 「立即同步」冷却（ms）：收藏夹接口对高频请求敏感，连点只会继续被拒 */
 const RETRY_COOLDOWN_MS: number = 4000;
@@ -121,57 +116,95 @@ interface FavRowItem {
   state: FavFolderSyncState | null;
 }
 
-@Component
+@ComponentV2
 export struct FavSyncPage {
+  /** 嵌入设置页右栏：不渲染页面壳（标题栏 / 转场 / 安全区） */
+  @Param embedded: boolean = false;
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  signals: SignalsState = SignalsState.instance();
   /** 未登录：渲染登录引导空态（不发请求） */
-  @State needLogin: boolean = false;
+  @Local needLogin: boolean = false;
   /** 主题色运行时值：同步按钮与登录引导跟随切色刷新 */
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
+  @Computed
+  get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
+  @Computed
+  get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+  @Computed
+  get themeOn(): string {
+    return this.theme.themeOn;
+  }
   /** 同步进行中（镜像 FavSyncManager.isRunning()） */
-  @State syncing: boolean = false;
+  @Local syncing: boolean = false;
   /** 每夹上次同步状态（来自 FavSyncStore，按 mediaId 稳定） */
-  @State states: FavFolderSyncState[] = [];
+  @Local states: FavFolderSyncState[] = [];
   /**
    * 收藏夹展示行：进页拉服务端收藏夹列表（未同步过的夹也展示，
    * 否则首次使用时没有任何可勾选的东西）。拉取失败时保留为空，回退 states 兜底。
    */
-  @State rows: FavRowItem[] = [];
+  @Local rows: FavRowItem[] = [];
   /** 收藏夹列表拉取中（进页 / 登录后 / 手动重试） */
-  @State foldersLoading: boolean = false;
+  @Local foldersLoading: boolean = false;
   /** 收藏夹列表拉取失败原因（'' = 无失败）；失败时展示重试行 */
-  @State foldersError: string = '';
+  @Local foldersError: string = '';
   /** 最近一次同步时间（ms 时间戳，0 = 从未同步） */
-  @State lastSyncAt: number = 0;
+  @Local lastSyncAt: number = 0;
   /** 同步冷却中：按钮禁用 */
-  @State retryCooling: boolean = false;
+  @Local retryCooling: boolean = false;
   private retryLocked: boolean = false;
   private retryTimer: number = -1;
 
   /** 登录态版本号：登录/登出后重查（本页无独立登录入口，仅跟随全局态） */
-  @StorageProp(STORE_LOGIN_REV) @Watch('onLoginRevChanged') loginRev: number = 0;
+  @Computed
+  get loginRev(): number {
+    return this.signals.loginRev;
+  }
   /**
    * 收藏夹同步版本号：FavSyncManager 每轮同步开始与结束各递增一次，
-   * @Watch 里重读 syncing / 列表 / 上次时间。
+   * @SyncMonitor 里重读 syncing / 列表 / 上次时间。
    */
-  @StorageProp(STORE_FAV_SYNC_REV) @Watch('onFavSyncRevChanged') favSyncRev: number = 0;
+  @Computed
+  get favSyncRev(): number {
+    return this.signals.favSyncRev;
+  }
   /** 状态栏高度（vp）：自绘顶栏由本页自己顶下来 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
+  @Computed
+  get safeTop(): number {
+    return this.layout.safeTop;
+  }
   /** 底部安全区高度（vp）：列表末尾要自己让开手势区 */
-  @StorageLink(STORE_SAFE_BOTTOM) safeBottom: number = 0;
+  @Computed
+  get safeBottom(): number {
+    return this.layout.safeBottom;
+  }
   /** 当前断点（Index 常驻注册写入）：大屏上内容列收窄居中 */
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
+  @Computed
+  get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
   /** 横竖屏（Index 常驻注册写入）：横屏宽屏时卡片内行两列显示 */
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed
+  get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /** 横屏宽屏（窗口 ≥600vp 的横屏）时卡片内行两列显示；竖屏 / 窄窗口单列不变 */
   private isTwoCol(): boolean {
+    if (this.embedded) {
+      return false;
+    }
     return TwoColumnLayout.isActive(this.currentBreakpoint, this.isLandscape);
   }
 
   /** HDS 标题栏整体让位量（vp）= safeTop + 标题行 56 + 状态行 28（有列表时） */
   private barTotalHeight(): number {
+    if (this.embedded) {
+      return 0;
+    }
     return this.safeTop + NAV_TITLE_BAR_HEIGHT
       + (this.hasListContent() ? SYNC_STATUS_ROW_HEIGHT : 0);
   }
@@ -199,7 +232,7 @@ export struct FavSyncPage {
   /** 「立即同步」按钮沉浸光感材质修饰器：26+ 生效，低版本 no-op 显实色兜底 */
   private buttonMaterial: ButtonMaterialModifier = makeButtonMaterialModifier();
   /** 子页转场横移量：常驻 '0%'，转场代理按 push/pop 临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   aboutToAppear(): void {
     // 挂载前先存当前偏移对应的进度（updater 未挂载只存值，
@@ -431,7 +464,8 @@ export struct FavSyncPage {
     this.rows = updated;
   }
 
-  private onLoginRevChanged(): void {
+  @SyncMonitor('loginRev')
+  onLoginRevChanged(m: IMonitor): void {
     const user: LoginUser | null = getLoginUser();
     if (user === null) {
       // 退出登录：清空列表，回登录引导态
@@ -448,7 +482,8 @@ export struct FavSyncPage {
     this.fetchFolders();
   }
 
-  private onFavSyncRevChanged(): void {
+  @SyncMonitor('favSyncRev')
+  onFavSyncRevChanged(m: IMonitor): void {
     const wasSyncing: boolean = this.syncing;
     this.refreshFromStore();
     // 行内徽标 / 副题跟上本轮结果（勾选行才有，states 兜底列表走 refreshFromStore）
@@ -842,7 +877,15 @@ export struct FavSyncPage {
   }
 
   build() {
-    HdsNavDestination() {
+    if (this.embedded) {
+      this.contentRoot()
+    } else {
+      this.pageBody()
+    }
+  }
+
+  @Builder
+  contentRoot() {
       Stack() {
         Column() {
           if (this.needLogin) {
@@ -1057,16 +1100,26 @@ export struct FavSyncPage {
         .height('100%')
         .backgroundColor($r('app.color.bg_page'))
         // 大屏适配：内容列收窄居中；横屏宽屏两列时上限放宽到 840（CONTENT_MAX_WIDTH_TWOCOL）
-        .constraintSize({ maxWidth: TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
+        .constraintSize({ maxWidth: this.embedded ? 10000 : TwoColumnLayout.contentMaxWidth(this.currentBreakpoint, this.isLandscape) })
 
         // 顶栏渐变模糊层：盖内容列之上（z 序低于 HDS
         // titleBar，状态行属标题栏 bottomBuilder、随整栏一起盖），进度由列表
         // onDidScroll/onScrollStop 经 topBlurUpdater 命令式驱动。
-        TopGradientBlurOverlay({
-          barHeightVp: this.barTotalHeight(),
-          updater: this.topBlurUpdater
-        })
+        if (!this.embedded) {
+          TopGradientBlurOverlay({
+            barHeightVp: this.barTotalHeight(),
+            updater: this.topBlurUpdater
+          })
+        }
       }
+      .width('100%')
+      .height('100%')
+  }
+
+  @Builder
+  pageBody() {
+    HdsNavDestination() {
+      this.contentRoot()
     }
     // HDS 沉浸光感标题栏（FollowsPage / RecentPage 同款）：
     // avoidLayoutSafeArea 挡状态栏重叠；enableComponentSafeArea 会杀材质，禁用。

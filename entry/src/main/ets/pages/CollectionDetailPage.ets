@@ -25,7 +25,7 @@
  *    下载页仍聚成本合集的组卡（点组卡即回到本页）。
  */
 
-import { Track, VideoDetail, DownloadTask, DownloadStatus, Playlist, buildTrack } from '../model/MusicModels';
+import { Track, VideoDetail, DownloadTask, DownloadStatus, Playlist, buildTrack, RepeatMode } from '../model/MusicModels';
 import * as BilibiliApi from '../api/BilibiliApi';
 import { expandVideoParts } from '../api/BilibiliApi';
 import { formatDurationText, toHttpsUrl } from '../utils/TextUtil';
@@ -50,21 +50,12 @@ import {
 } from '../utils/HeaderBarMaterial';
 import { SearchBox } from '../components/SearchBox';
 import { HeaderIconButton } from '../components/HeaderIconButton';
-import { SheetActionRow } from '../components/SheetActionRow';
 import { filterTracksByKeyword } from '../utils/TrackFilter';
-import { MaterialCompat } from '../utils/MaterialCompat';
+import { shuffledCopy } from '../utils/TrackShuffle';
 import {
   CONTENT_END_OFFSET,
-  STORE_DOWNLOAD_TASKS,
-  STORE_SAFE_TOP,
-  STORE_THEME_PRIMARY,
-  STORE_THEME_SURFACE,
-  STORE_THEME_DEEP,
-  STORE_THEME_ON,
-  STORE_SELECT_ICONS_HINT_SHOWN,
-  STORE_WINDOW_HEIGHT_VP
+  STORE_SELECT_ICONS_HINT_SHOWN
 } from '../common/Constants';
-import { BreakpointConstants } from '../common/constants/BreakpointConstants';
 import { TwoColumnLayout } from '../common/utils/TwoColumnList';
 import { ArrayDataSource } from '../utils/ArrayDataSource';
 import { dialogBodyMaxHeightVp } from '../common/utils/DeviceForm';
@@ -73,6 +64,10 @@ import { NavTitleRow } from '../components/NavTitleRow';
 import { handleSubPageBackPress } from '../utils/SubPageBackPress';
 import { TopGradientBlurOverlay, TopBlurProgressUpdater } from '../components/TopGradientBlurOverlay';
 import { MaterialTokens } from '../common/style/MaterialTokens';
+import { LayoutState } from '../common/state/LayoutState';
+import { ThemeState } from '../common/state/ThemeState';
+import { PlayerState } from '../common/state/PlayerState';
+import { DownloadsState } from '../common/state/DownloadsState';
 
 /**
  * 分 P 列表揭示切片的每批条数（PlaylistDetail PD_REVEAL_PAGE_SIZE 同款）：
@@ -100,21 +95,6 @@ function delay(ms: number): Promise<void> {
   });
 }
 
-/**
- * 页内洗牌副本（Fisher-Yates）：随机播放只洗「本页拿到的分 P 列表」，
- * 不改 MusicPlayer 内核（其 shuffle 为私有）。
- */
-function shuffleTracks(list: Track[]): Track[] {
-  const out: Track[] = list.slice();
-  for (let i = out.length - 1; i > 0; i--) {
-    const j: number = Math.floor(Math.random() * (i + 1));
-    const tmp: Track = out[i];
-    out[i] = out[j];
-    out[j] = tmp;
-  }
-  return out;
-}
-
 /** 播放量人话化：1.2万 / 3.4亿（PlaylistImportPage 同款口径） */
 function formatPlayCount(n: number): string {
   if (n >= 100000000) {
@@ -126,8 +106,13 @@ function formatPlayCount(n: number): string {
   return `${n}`;
 }
 
-@Component
+@ComponentV2
 export struct CollectionDetailPage {
+  layout: LayoutState = LayoutState.instance();
+  theme: ThemeState = ThemeState.instance();
+  playerState: PlayerState = PlayerState.instance();
+  downloads: DownloadsState = DownloadsState.instance();
+
   /** 列表滚动控制器：bindToScrollable 绑给 HDS 标题栏驱动滚动模糊 */
   private listScroller: Scroller = new Scroller();
   /** 头部按钮（播放全部等）沉浸光感材质修饰器：26+ 生效，低版本 no-op 显实色兜底 */
@@ -146,41 +131,53 @@ export struct CollectionDetailPage {
   /** 目标合集 bvid（路由参数带入，aboutToAppear 取参一次；空 = 失败态） */
   private bvid: string = '';
 
-  @State loading: boolean = false;
-  @State loadFailed: boolean = false;
-  @State failReason: string = '';
+  @Local loading: boolean = false;
+  @Local loadFailed: boolean = false;
+  @Local failReason: string = '';
   /** 分 P 全量（expandVideoParts 一次拉回，本地持有） */
-  @State parts: Track[] = [];
+  @Local parts: Track[] = [];
   /** 已揭示切片（渲染数据源，onReachEnd 增量放行） */
-  @State tracks: Track[] = [];
+  @Local tracks: Track[] = [];
   /** LazyForEach 数据源：与 tracks 同步（load / 搜索 / 排序走 reload，
    * onReachEnd 走 append 只通知新增下标），多选态走 ForEach 双路径 */
   private trackSource: ArrayDataSource<Track> = new ArrayDataSource<Track>([]);
   /** 头部区展示字段（load() 预计算，@Builder 体内不做拼接 / 判空） */
-  @State headerTitle: string = '';
-  @State coverUrl: string = '';
-  @State metaText: string = '';
-  @State ownerName: string = '';
-  @State ownerMid: string = '';
+  @Local headerTitle: string = '';
+  @Local coverUrl: string = '';
+  @Local metaText: string = '';
+  @Local ownerName: string = '';
+  @Local ownerMid: string = '';
   /** 「保存为歌单」对话框里的歌单名（打开时预填视频标题） */
-  @State collectionName: string = '';
+  @Local collectionName: string = '';
   /** 头部区实测高（bottomBuilder 内层根节点 onAreaChange 回写；0 = 未实测，列表挂载门控） */
-  @State headerAreaHeight: number = 0;
+  @Local headerAreaHeight: number = 0;
 
   /** 页内搜索：输入即本地过滤分 P（标题 / 歌手，小写化匹配） */
-  @State searchKeyword: string = '';
+  @Local searchKeyword: string = '';
   /** 本地过滤全量匹配；空数组 = 无关键词或 0 命中 */
-  @State filteredTracks: Track[] = [];
+  @Local filteredTracks: Track[] = [];
 
   /** 搜索态（L2，设计方案 §3.4）：点 🔍 进入，取消 / 返回键退出；搜索框非常驻 */
-  @State searchMode: boolean = false;
-  /** 更多面板（L3 bindSheet）：⋯ 打开 */
-  @State moreSheetOpen: boolean = false;
+  @Local searchMode: boolean = false;
+  /**
+   * ⋯ 更多菜单开关（bindMenu isShow 态驱动，API 11 重载，PlaylistDetail 同款）：
+   * 点击 ⋯ 置 true，菜单关闭后经 onDisappear 复位 false（V1 没有 $$ 对
+   * bindMenu.isShow 的双向绑定，手动复位是最稳写法；不复位会导致第二次点击
+   * true→true 无变化、菜单再也弹不出）。
+   */
+  @Local moreMenuOpen: boolean = false;
+  /**
+   * 随机模式开关（V2：PlayerState.shuffle @Computed 只读镜像，由 setRepeatMode 写入）。
+   * 点开关须经内核 API（@Computed 不写回），播放页改模式本开关也同步。
+   */
+  @Computed get shuffleMode(): boolean {
+    return this.playerState.shuffle;
+  }
 
   // ===== 多选（PlaylistDetail 同款口径） =====
-  @State selecting: boolean = false;
-  @State selectedIds: string[] = [];
-  @State downloadingSelected: boolean = false;
+  @Local selecting: boolean = false;
+  @Local selectedIds: string[] = [];
+  @Local downloadingSelected: boolean = false;
   /** 「加入歌单」弹窗曲目（多选批量入口专用） */
   private pickerTracks: Track[] = [];
   /** 弹窗打开时的可加歌单快照（「新建歌单并加入」的重名检查基于它即可） */
@@ -190,26 +187,44 @@ export struct CollectionDetailPage {
   private collectionSaverController: CustomDialogController | undefined = undefined;
 
   /** 子页转场横移量：常驻 '0%'，转场代理按 push/pop 临时改写 */
-  @State navTransX: string = '0%';
+  @Local navTransX: string = '0%';
 
   /** 状态栏高度（vp）：标题栏整体落在状态栏下方 */
-  @StorageLink(STORE_SAFE_TOP) safeTop: number = 0;
-  /** 下载任务快照：派生「哪些分 P 已下载完成」（徽标即时出现 / 消失） */
-  @StorageLink(STORE_DOWNLOAD_TASKS) @Watch('onDownloadTasks') downloadTasks: DownloadTask[] = [];
-  /** 已下载完成的分 P id 集合（数组而非 Set —— @State 感知不到 Set 内容变化） */
-  @State downloadedIds: string[] = [];
-  @StorageProp(STORE_THEME_PRIMARY) themePrimary: string = '#FB7299';
+  @Computed get safeTop(): number {
+    return this.layout.safeTop;
+  }
+  /** 下载任务快照（V2：DownloadsState @Computed 只读镜像）：派生「哪些分 P 已下载完成」（徽标即时出现 / 消失） */
+  @Computed get downloadTasks(): DownloadTask[] {
+    return this.downloads.downloadTasks;
+  }
+  /** 已下载完成的分 P id 集合（数组而非 Set —— @Local 感知不到 Set 内容变化） */
+  @Local downloadedIds: string[] = [];
+  @Computed get themePrimary(): string {
+    return this.theme.themePrimary;
+  }
   /**
    * 窗口高（vp，Index 常驻回写）：弹窗正文列表的高度上限在矮窗口
    * （Pura X 折叠外屏 326×326 等）按窗口高 90% 收口防截断，
    * 见 dialogBodyMaxHeightVp。
    */
-  @StorageProp(STORE_WINDOW_HEIGHT_VP) windowHeightVp: number = 0;
-  @StorageProp(STORE_THEME_SURFACE) themeSurface: string = '#FFF1F5';
-  @StorageProp(STORE_THEME_DEEP) themeDeep: string = '#C2185B';
-  @StorageProp(STORE_THEME_ON) themeOn: string = '#3D0018';
-  @StorageProp(BreakpointConstants.CURRENT_BREAKPOINT) currentBreakpoint: string = BreakpointConstants.BREAKPOINT_SM;
-  @StorageProp(BreakpointConstants.IS_LANDSCAPE) isLandscape: boolean = false;
+  @Computed get windowHeightVp(): number {
+    return this.layout.windowHeightVp;
+  }
+  @Computed get themeSurface(): string {
+    return this.theme.themeSurface;
+  }
+  @Computed get themeDeep(): string {
+    return this.theme.themeDeep;
+  }
+  @Computed get themeOn(): string {
+    return this.theme.themeOn;
+  }
+  @Computed get currentBreakpoint(): string {
+    return this.layout.currentBreakpoint;
+  }
+  @Computed get isLandscape(): boolean {
+    return this.layout.isLandscape;
+  }
 
   /** HDS 标题栏整体让位量（vp）= safeTop + 标题行 56 + 头部区实测高 */
   private barTotalHeight(): number {
@@ -237,7 +252,7 @@ export struct CollectionDetailPage {
     this.coverUrl = routeParam.cover;
     this.ownerName = routeParam.artist;
     this.ownerMid = routeParam.upMid;
-    // @Watch 不为初始同步触发（工程内已踩过两次的坑）：补一次已下载集合初算
+    // @SyncMonitor 不响应初始化（与 V1 @Watch 不为初始同步触发同款坑）：补一次已下载集合初算
     this.rebuildDownloadedIds();
     DownloadManager.getInstance().ensureLoaded().catch((e: Error): void => {
       console.error(`load downloads failed: ${JSON.stringify(e)}`);
@@ -489,26 +504,42 @@ export struct CollectionDetailPage {
 
   // ===== 已下载徽标 =====
 
-  /** 下载快照变化（新增完成 / 删除任务）：即时重建已下载集合，徽标跟着出现 / 消失 */
-  private onDownloadTasks(): void {
+  /** 下载快照变化（@SyncMonitor 入口，V2；新增完成 / 删除任务）：即时重建已下载集合，徽标跟着出现 / 消失 */
+  @SyncMonitor('downloadTasks')
+  onDownloadTasks(m: IMonitor): void {
     this.rebuildDownloadedIds();
   }
 
   /** 下载快照到达：重建「已下载完成」分 P id 集合（COMPLETED 且文件还在才算数） */
   private rebuildDownloadedIds(): void {
     const ids: string[] = [];
+    const seen: Set<string> = new Set<string>();
     for (let i = 0; i < this.downloadTasks.length; i++) {
       const t: DownloadTask = this.downloadTasks[i];
       if (t.status === DownloadStatus.COMPLETED && t.localFilePath.length > 0
-        && ids.indexOf(t.musicId) < 0) {
+        && !seen.has(t.musicId)) {
+        seen.add(t.musicId);
         ids.push(t.musicId);
       }
     }
     // 集合没变就不动数据源：下载快照每 500ms 推一次（进度推进也推），
     // LazyForEach 徽标靠整表重载刷新，无差别 reload 会让列表在下载中频繁重建
     //（PlaylistDetail.rebuildDownloadedIds 同款纪律）。
-    const changed: boolean = ids.length !== this.downloadedIds.length
-      || ids.some((id: string): boolean => this.downloadedIds.indexOf(id) < 0);
+    // diff 走普通 Set O(n) 比较：@State 代理数组逐元素 indexOf 是 O(n²)，
+    // 大合集批量下载时占满主线程会触发 THREAD_BLOCK_6S 冻屏。
+    const oldSet: Set<string> = new Set<string>();
+    for (let i = 0; i < this.downloadedIds.length; i++) {
+      oldSet.add(this.downloadedIds[i]);
+    }
+    let changed: boolean = ids.length !== oldSet.size;
+    if (!changed) {
+      for (let i = 0; i < ids.length; i++) {
+        if (!oldSet.has(ids[i])) {
+          changed = true;
+          break;
+        }
+      }
+    }
     this.downloadedIds = ids;
     if (changed) {
       this.syncTrackSource();
@@ -528,16 +559,18 @@ export struct CollectionDetailPage {
       this.toast('该合集还没有可播放的分 P', 1500);
       return;
     }
+    this.player.setRepeatMode(RepeatMode.NONE);
     this.player.playAll(this.parts);
   }
 
-  /** 随机播放：页内洗牌副本铺队列（播放内核的洗牌不对外，这里只洗本页列表） */
+  /** 随机播放：设内核随机模式 + 页内洗牌副本铺队列（播放页模式图标随之联动） */
   private shuffleAndPlay(): void {
     if (this.parts.length === 0) {
       this.toast('该合集还没有可播放的分 P', 1500);
       return;
     }
-    this.player.playAll(shuffleTracks(this.parts));
+    this.player.setRepeatMode(RepeatMode.SHUFFLE);
+    this.player.playAll(shuffledCopy(this.parts));
   }
 
   // ===== 曲目菜单（加入队列 / 下载 / 进 UP 主页） =====
@@ -1006,60 +1039,47 @@ export struct CollectionDetailPage {
   }
 
   /**
-   * 更多面板（L3 bindSheet，设计方案 §3.5）：随机播放 / 保存为歌单从按钮行收进
-   * 面板 —— 按钮行 A 实测 347vp 已溢出，且两个播放按钮并排违反「主 CTA 唯一
-   * 且显眼」；收敛后 CTA 与歌单详情完全同宽，三页语言一致。
-   * 每行带语义图标 + 副标注；点击行先关面板再执行动作（对话框在面板关闭后叠加）。
+   * 更多菜单（⋯ bindMenu，PlaylistDetail moreMenuItems 同款下拉菜单形态）：
+   * 随机播放 / 保存为歌单 / 加入歌单 / 选择分 P。
+   * 随机播放已改为按钮行 shuffle 小按钮切换模式（主 CTA 文案随之变），
+   * 菜单此项保留作为便捷直达入口。条件项按数据就绪态动态进出
+   * （无分 P 时前两项不显示、列表为空时「选择分 P」不显示）；
+   * 选中项菜单即收起，确认弹窗（保存为歌单）在菜单收起后叠加。
    */
-  @Builder
-  MoreSheetBuilder(): void {
-    Column() {
-      if (this.parts.length > 0) {
-        SheetActionRow({
-          icon: $r('sys.symbol.shuffle'),
-          title: '随机播放',
-          onClickAction: (): void => {
-            this.moreSheetOpen = false;
-            this.shuffleAndPlay();
-          }
-        })
-        SheetActionRow({
-          icon: $r('sys.symbol.plus'),
-          title: '保存为歌单',
-          subtitle: `共 ${this.parts.length} 个分 P`,
-          onClickAction: (): void => {
-            this.moreSheetOpen = false;
-            this.openSaveDialog();
-          }
-        })
-        // 合集作为「单曲」加入已有歌单：与「保存为歌单」（展开全部分 P 建新歌单）
-        // 互补 —— 这里只落 1 条 bvid-only 合集入口条目（cid 留空），
-        // 歌单详情页点击时经 openCollectionOrPlay 先查后分流跳回本页。
-        SheetActionRow({
-          icon: $r('sys.symbol.list_bullet'),
-          title: '加入歌单',
-          subtitle: `整个合集作为 1 条条目（共 ${this.parts.length} 个分P）`,
-          onClickAction: (): void => {
-            this.moreSheetOpen = false;
-            this.addCollectionEntryToPlaylist();
-          }
-        })
-      }
-      if (this.tracks.length > 0) {
-        SheetActionRow({
-          icon: $r('sys.symbol.checkmark'),
-          title: '选择分 P',
-          subtitle: '多选批量',
-          onClickAction: (): void => {
-            this.moreSheetOpen = false;
-            this.enterSelecting();
-          }
-        })
-      }
+  private moreMenuItems(): MenuElement[] {
+    const items: MenuElement[] = [];
+    if (this.parts.length > 0) {
+      items.push({
+        value: '随机播放',
+        action: (): void => {
+          this.shuffleAndPlay();
+        }
+      });
+      items.push({
+        value: '保存为歌单',
+        action: (): void => {
+          this.openSaveDialog();
+        }
+      });
+      // 合集作为「单曲」加入已有歌单：与「保存为歌单」（展开全部分 P 建新歌单）
+      // 互补 —— 这里只落 1 条 bvid-only 合集入口条目（cid 留空），
+      // 歌单详情页点击时经 openCollectionOrPlay 先查后分流跳回本页。
+      items.push({
+        value: '加入歌单',
+        action: (): void => {
+          this.addCollectionEntryToPlaylist();
+        }
+      });
     }
-    .width('100%')
-    .padding({ left: 16, right: 16, top: 4, bottom: 12 })
-    .alignItems(HorizontalAlign.Start)
+    if (this.tracks.length > 0) {
+      items.push({
+        value: '选择分 P',
+        action: (): void => {
+          this.enterSelecting();
+        }
+      });
+    }
+    return items;
   }
 
   /**
@@ -1126,14 +1146,17 @@ export struct CollectionDetailPage {
         // ── 常态行（L1）──
         if (!this.selecting && !this.searchMode) {
           Row({ space: 8 }) {
-            // 主 CTA：有分 P 才显示；layoutWeight(1) 吃掉全部剩余宽度
+            // 主 CTA：有分 P 才显示；layoutWeight(1) 吃掉全部剩余宽度。
+            // 与右侧 shuffle 小按钮共用一个位置：小按钮切模式，本按钮文案/图标
+            // 随之变（播放全部 ↔ 随机播放），点击按当前模式铺队列。
             if (this.tracks.length > 0) {
               Button() {
                 Row({ space: 6 }) {
-                  SymbolGlyph($r('sys.symbol.play_fill'))
+                  SymbolGlyph(this.shuffleMode
+                    ? $r('sys.symbol.shuffle') : $r('sys.symbol.play_fill'))
                     .fontSize(15)
                     .fontColor([this.themeOn])
-                  Text('播放全部')
+                  Text(this.shuffleMode ? '随机播放' : '播放全部')
                     .fontSize(13)
                     .fontWeight(FontWeight.Medium)
                     .fontColor(this.themeOn)
@@ -1145,7 +1168,23 @@ export struct CollectionDetailPage {
               .backgroundColor(this.themePrimary)
               .layoutWeight(1)
               .onClick((): void => {
-                this.playAllParts();
+                if (this.shuffleMode) {
+                  this.shuffleAndPlay();
+                } else {
+                  this.playAllParts();
+                }
+              })
+              // 随机播放模式开关（小按钮）：active=已开启 → 主题色实底高亮
+              HeaderIconButton({
+                icon: $r('sys.symbol.shuffle'),
+                accessibilityLabel: '切换随机播放模式',
+                active: this.shuffleMode,
+                onClickAction: (): void => {
+                  // @Computed 只读镜像不写回：经内核 setRepeatMode 切模式，
+                  // 同步刷新本开关 + 播放页图标。
+                  this.player.setRepeatMode(
+                    this.shuffleMode ? RepeatMode.NONE : RepeatMode.SHUFFLE);
+                }
               })
             }
             // 🔍 搜索入口（L2 的门）：没有分 P 时没有可搜内容，不显示
@@ -1158,24 +1197,31 @@ export struct CollectionDetailPage {
                 }
               })
             }
-            // ⋯ 更多入口（L3 面板）：位置恒定在这一行最右（§2 规则 3）
+            // ⋯ 更多入口（L3 菜单）：位置恒定在这一行最右（§2 规则 3），
+            // 下拉菜单与歌单页「⋯」同一套弹窗形态（随机播放 / 保存为歌单 /
+            // 加入歌单 / 选择分 P）。⚠️ 必须 isShow 态驱动重载（API 11，
+            // PlaylistDetail 真机实测结论）：无 isShow 的重载靠「点击锚点」
+            // 触发菜单，但本锚点是自定义组件、内部 Button 根节点自带 onClick
+            // 手势，子节点赢得手势仲裁后菜单永远收不到点击；态驱动下点击经
+            // onClickAction 显式置 moreMenuOpen，菜单锚定本组件弹出。
             HeaderIconButton({
               icon: $r('sys.symbol.more'),
               accessibilityLabel: '更多合集操作',
               onClickAction: (): void => {
-                this.moreSheetOpen = true;
+                // 菜单可能为空（合集未加载）：空数组不弹空气泡
+                if (this.moreMenuItems().length > 0) {
+                  this.moreMenuOpen = true;
+                }
               }
             })
-            .bindSheet($$this.moreSheetOpen, this.MoreSheetBuilder(), {
-              // 大窗（≥840vp）默认跟手样式：无遮罩不可点关、下拉不关 —— 锁底部样式
-              preferType: SheetType.BOTTOM,
-              title: { title: '合集操作' },
-              height: SheetSize.FIT_CONTENT,
-              dragBar: true,
-              showClose: true,
-              // 沉浸光感（API 26 官方 bindSheet 材质通道）：ULTRA_THICK 弹窗档；
-              // 低版本 / 能力缺失时 MaterialCompat 返回 undefined → 系统默认样式
-              systemMaterial: MaterialCompat.sheetMaterial()
+            .bindMenu(this.moreMenuOpen, this.moreMenuItems(), {
+              // placement 显式 BottomRight（全局统一更多菜单方向）：右缘锚点默认
+              // BottomLeft 向右展开必超屏 → 走「自动调整」路径弹到左侧
+              //（PlaylistDetail / PlaylistsTabBar 顶栏 ⋮ 同款结论）
+              placement: Placement.BottomRight,
+              onDisappear: (): void => {
+                this.moreMenuOpen = false;
+              }
             })
           }
           .width('100%')
